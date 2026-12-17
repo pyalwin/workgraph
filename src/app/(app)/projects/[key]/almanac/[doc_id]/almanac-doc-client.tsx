@@ -477,7 +477,7 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
     // setState-updater + recursion pattern that React 19 Strict Mode would
     // double-invoke, fanning timers out exponentially.
     const interval = setInterval(() => {
-      if (!isMountedRef.current) return;
+      if (document.hidden || !isMountedRef.current) return;
       const d = dataRef.current;
       if (!d) return; // initial fetch hasn't returned yet
       if (!isInFlight(d.sections, d.doc.status)) return; // nothing in flight; idle

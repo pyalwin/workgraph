@@ -107,7 +107,7 @@ function GenerateForm({ projectKey, onCancel, onCreated }: GenerateFormProps) {
       }
     };
     void fetchStatus();
-    const interval = setInterval(fetchStatus, 15_000);
+    const interval = setInterval(() => { if (!document.hidden) void fetchStatus(); }, 15_000);
     return () => {
       cancelled = true;
       clearInterval(interval);

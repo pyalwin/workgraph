@@ -13,7 +13,7 @@ import { withAuth } from '@workos-inc/authkit-nextjs';
 import { v4 as uuid } from 'uuid';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,7 +65,7 @@ export async function POST(
   }
 
   // Workspace ownership check.
-  const expectedWorkspaceId = await resolveAlmanacWorkspaceId(doc.project_key);
+  const expectedWorkspaceId = await ownedWorkspaceId(user.id);
   if (doc.workspace_id !== expectedWorkspaceId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }

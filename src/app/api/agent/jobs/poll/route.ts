@@ -4,7 +4,7 @@
  * Long-poll for the next queued job in this agent's workspace.
  * Returns one job or null. Body: { wait_ms?: number } (max 25000).
  *
- * Uses SELECT with a retry loop (500ms intervals) as a v1 substitute for
+ * Uses SELECT with a retry loop (5s intervals for legacy agents) as a v1 substitute for
  * SELECT FOR UPDATE SKIP LOCKED, which libSQL (SQLite) does not support.
  * Assignment is serialised by updating status in a single UPDATE statement;
  * the WHERE clause guards against races.
@@ -21,7 +21,7 @@ import { getLibsqlDb } from '@/lib/db/libsql';
 export const dynamic = 'force-dynamic';
 
 const MAX_WAIT_MS = 25_000;
-const POLL_INTERVAL_MS = 500;
+const POLL_INTERVAL_MS = 5_000;
 
 interface JobRow {
   id: string;
@@ -105,10 +105,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       });
     }
 
-    if (Date.now() + POLL_INTERVAL_MS > deadline) {
+    if (req.signal.aborted || Date.now() + POLL_INTERVAL_MS > deadline) {
       return NextResponse.json({ job: null });
     }
 
-    await new Promise<void>((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    await new Promise<void>((resolve) => {
+      function finish() {
+        clearTimeout(timer);
+        req.signal.removeEventListener('abort', finish);
+        resolve();
+      }
+      const timer = setTimeout(finish, POLL_INTERVAL_MS);
+      req.signal.addEventListener('abort', finish, { once: true });
+    });
+    if (req.signal.aborted) return NextResponse.json({ job: null });
   }
 }

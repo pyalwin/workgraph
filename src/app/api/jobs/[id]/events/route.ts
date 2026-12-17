@@ -2,13 +2,14 @@
  * GET /api/jobs/:id/events?since=<seq>
  *
  * Server-Sent Events stream of job_events for the given job.
- * Polls the database at ~250ms intervals for new rows after `since`.
+ * Polls the database at ~1s intervals for new rows after `since`.
  * Stops when the job reaches a terminal status AND all pending events have
  * been sent.
  *
  * Auth: browser session (withAuth from WorkOS authkit).
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
@@ -16,7 +17,7 @@ import { getLibsqlDb } from '@/lib/db/libsql';
 
 export const dynamic = 'force-dynamic';
 
-const POLL_INTERVAL_MS = 250;
+const POLL_INTERVAL_MS = 1000;
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'cancelled']);
 
 interface EventRow {
@@ -49,12 +50,13 @@ export async function GET(
 
   await ensureSchemaAsync();
 
-  // Verify job exists (no workspace ownership check beyond having a valid
-  // session; tighten if multi-tenant isolation is needed).
+  // Require ownership before opening a stream, even for a known job ID.
   const db = getLibsqlDb();
   const job = await db
-    .prepare(`SELECT status, workspace_id FROM agent_jobs WHERE id = ?`)
-    .get<JobStatusRow>(jobId);
+    .prepare(`SELECT j.status, j.workspace_id FROM agent_jobs j
+              JOIN workspace_config w ON w.id = j.workspace_id
+              WHERE j.id = ? AND w.auth_user_id = ?`)
+    .get<JobStatusRow>(jobId, user.id);
 
   if (!job) {
     return NextResponse.json({ error: 'Job not found' }, { status: 404 });
@@ -104,24 +106,24 @@ export async function GET(
             lastSeq = ev.seq;
           }
 
-          // Check job terminal status.
-          const currentJob = await freshDb
-            .prepare(`SELECT status FROM agent_jobs WHERE id = ?`)
-            .get<{ status: string }>(jobId);
-
-          if (currentJob && TERMINAL_STATUSES.has(currentJob.status) && newEvents.length === 0) {
-            // Terminal and no more events — send a synthetic finish sentinel and close.
-            send(JSON.stringify({ type: '_stream_end', status: currentJob.status }));
-            break;
+          // Read status only on quiet ticks. Recheck events after seeing
+          // terminal status so a final batch committed mid-tick isn't lost.
+          if (newEvents.length === 0) {
+            const currentJob = await freshDb
+              .prepare(`SELECT status FROM agent_jobs WHERE id = ?`)
+              .get<{ status: string }>(jobId);
+            if (!currentJob) break;
+            if (TERMINAL_STATUSES.has(currentJob.status)) {
+              const pending = await freshDb
+                .prepare(`SELECT seq FROM job_events WHERE job_id = ? AND seq > ? LIMIT 1`)
+                .get<{ seq: number }>(jobId, lastSeq);
+              if (pending) continue;
+              send(JSON.stringify({ type: '_stream_end', status: currentJob.status }));
+              break;
+            }
           }
 
-          await new Promise<void>((resolve, reject) => {
-            const t = setTimeout(resolve, POLL_INTERVAL_MS);
-            abortController.signal.addEventListener('abort', () => {
-              clearTimeout(t);
-              reject(new Error('aborted'));
-            });
-          });
+          await delay(POLL_INTERVAL_MS, undefined, { signal: abortController.signal });
         }
       } catch {
         // Client disconnected or aborted — clean up silently.

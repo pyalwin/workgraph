@@ -1,29 +1,17 @@
-import { cookies } from 'next/headers';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 
-const COOKIE = 'wg-workspace';
 const FALLBACK = 'default';
 
-/**
- * Resolves the workspace bound to the currently authenticated user.
- *
- * Behavior:
- *  - If the user owns a workspace (auth_user_id matches), returns its id.
- *  - If the user has none but unclaimed workspaces exist
- *    (auth_user_id IS NULL), claims the FIRST one (alphabetically by id)
- *    by stamping auth_user_id, and returns it. This handles the
- *    pre-Phase-4 deployments where workspaces were created without an
- *    owner — the first user to log in becomes the owner of the legacy
- *    workspace. Other unclaimed workspaces (e.g. seeded test data like
- *    `engineering-demo`, `founder`) remain unclaimed and INVISIBLE to
- *    the user; they can be cleaned up manually via direct DB access.
- *  - If neither, returns null — caller redirects to onboarding.
- *
- * Returns null when there is no authenticated user (e.g. called from a
- * background worker without a request context). Callers in those
- * situations must pass workspaceId explicitly.
- */
+/** Resolve ownership without assigning unclaimed customer data at login. */
+export async function ownedWorkspaceId(userId: string): Promise<string | null> {
+  await ensureSchemaAsync();
+  const row = await getLibsqlDb()
+    .prepare('SELECT id FROM workspace_config WHERE auth_user_id = ? AND enabled = 1 ORDER BY id LIMIT 1')
+    .get<{ id: string }>(userId);
+  return row?.id ?? null;
+}
+
 export async function getUserWorkspaceId(): Promise<string | null> {
   // Lazy import: withAuth pulls in the authkit-nextjs request hooks which
   // would crash when imported from worker contexts that never see this
@@ -46,23 +34,6 @@ export async function getUserWorkspaceId(): Promise<string | null> {
     .get<{ id: string }>(userId);
   if (owned?.id) return owned.id;
 
-  // No owned workspace: try to claim the alphabetically-first unclaimed
-  // one. Skip the seeded `default` system row — it's a placeholder shared
-  // across users and never should be auto-claimed.
-  const unclaimed = await db
-    .prepare(
-      `SELECT id FROM workspace_config
-       WHERE auth_user_id IS NULL AND id <> 'default'
-       ORDER BY id LIMIT 1`,
-    )
-    .get<{ id: string }>();
-  if (unclaimed?.id) {
-    await db
-      .prepare('UPDATE workspace_config SET auth_user_id = ? WHERE id = ? AND auth_user_id IS NULL')
-      .run(userId, unclaimed.id);
-    return unclaimed.id;
-  }
-
   return null;
 }
 
@@ -76,32 +47,11 @@ export async function userHasWorkspace(): Promise<boolean> {
 }
 
 export async function getActiveWorkspaceId(): Promise<string> {
-  // Phase 4: prefer user-bound workspace. Falls back to cookie / default
-  // for legacy non-request callers (workers, cron jobs).
-  try {
-    const userWs = await getUserWorkspaceId();
-    if (userWs) return userWs;
-  } catch {
-    // ignore — drop into cookie path below
-  }
-  try {
-    const store = await cookies();
-    const c = store.get(COOKIE);
-    if (c?.value) return decodeURIComponent(c.value);
-  } catch {
-    // cookies() throws outside a request context (e.g. in Inngest workers).
-    // Callers in those contexts should pass workspaceId explicitly.
-  }
-  return FALLBACK;
+  return (await getUserWorkspaceId()) ?? FALLBACK;
 }
 
-/**
- * Reads workspaceId from a query param first ("?workspace=") then the cookie.
- * Use in API routes that may also receive an explicit workspace.
- */
-export async function getRequestWorkspaceId(searchParams: URLSearchParams): Promise<string> {
-  const fromQuery = searchParams.get('workspace');
-  if (fromQuery) return fromQuery;
+// The authenticated account determines scope, even for legacy URLs.
+export async function getRequestWorkspaceId(_searchParams: URLSearchParams): Promise<string> {
   return getActiveWorkspaceId();
 }
 

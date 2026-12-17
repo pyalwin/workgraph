@@ -3,11 +3,11 @@ import { getLibsqlDb } from '@/lib/db/libsql';
 import { inngest } from '../client';
 
 /**
- * Heartbeat — fires every 5 minutes and writes one row to system_health.
+ * Heartbeat — runs on demand and writes one row to system_health.
  * Phase 0 sanity check: confirms the scheduling loop, the serve endpoint,
  * and the Drizzle write path all line up end-to-end.
  *
- * Also responds to a manual `workgraph/heartbeat.tick` event so we can
+ * Responds to a manual `workgraph/heartbeat.tick` event so we can
  * trigger it on demand from the Inngest dev UI.
  */
 export const heartbeat = inngest.createFunction(
@@ -15,7 +15,6 @@ export const heartbeat = inngest.createFunction(
     id: 'heartbeat',
     name: 'Workgraph heartbeat',
     triggers: [
-      { cron: '*/5 * * * *' },
       { event: 'workgraph/heartbeat.tick' },
     ],
   },

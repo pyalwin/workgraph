@@ -80,14 +80,15 @@ export async function POST(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: 'Code has expired' }, { status: 410 });
   }
 
-  // Resolve workspace for this user — simple heuristic: use 'default' for now.
-  // The same pattern as resolveAlmanacWorkspaceId but without a projectKey.
   const workspaceRow = await db
     .prepare(
-      `SELECT id FROM workspace_config WHERE enabled = 1 ORDER BY id ASC LIMIT 1`,
+      `SELECT id FROM workspace_config WHERE auth_user_id = ? AND enabled = 1 ORDER BY id LIMIT 1`,
     )
-    .get<{ id: string }>();
-  const workspaceId = workspaceRow?.id ?? 'default';
+    .get<{ id: string }>(user.id);
+  if (!workspaceRow) {
+    return NextResponse.json({ error: 'An enabled workspace is required' }, { status: 403 });
+  }
+  const workspaceId = workspaceRow.id;
 
   const agentId = uuid();
   const rawToken = generateAgentToken();

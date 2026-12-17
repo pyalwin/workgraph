@@ -461,8 +461,7 @@ export async function listWorkspaceConfigs(): Promise<WorkspaceConfig[]> {
  * Lists workspaces visible to a given authenticated user. Returns
  * workspaces owned by the user (auth_user_id matches). Unclaimed
  * workspaces (auth_user_id IS NULL) are NOT included — they would
- * otherwise leak across users on shared deployments. Use
- * getUserWorkspaceId() if you need first-time claim semantics.
+ * otherwise leak across users on shared deployments.
  */
 export async function listWorkspaceConfigsForUser(authUserId: string): Promise<WorkspaceConfig[]> {
   await ensureInit();

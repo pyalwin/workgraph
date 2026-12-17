@@ -19,14 +19,14 @@
  *   }
  *
  * Auth: browser session (withAuth). Workspace ownership is enforced by
- * resolving the workspace from projectKey first.
+ * checking the signed-in user’s enabled workspace.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 
 export const dynamic = 'force-dynamic';
 
@@ -54,7 +54,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
 
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({ error: 'Workspace required' }, { status: 403 });
 
   // Pick the most-recently-seen agent for the workspace; fall back to the
   // newest paired one if none have heartbeat yet.

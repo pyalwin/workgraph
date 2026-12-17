@@ -1,3 +1,5 @@
+import { withAuth } from '@workos-inc/authkit-nextjs';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 /**
  * /projects/<key>/almanac
  *
@@ -33,6 +35,8 @@ export default async function AlmanacIndexPage(props: {
   await ensureSchemaAsync();
 
   if (!showAll) {
+    const { user } = await withAuth();
+    const workspaceId = user ? await ownedWorkspaceId(user.id) : null;
     const db = getLibsqlDb();
     // Pick the latest completed doc; otherwise fall back to the most
     // recently created doc so the user can track in-progress generation.
@@ -40,13 +44,13 @@ export default async function AlmanacIndexPage(props: {
       .prepare(
         `SELECT id
          FROM almanac_docs
-         WHERE project_key = ?
+         WHERE project_key = ? AND workspace_id = ?
          ORDER BY
            CASE WHEN status = 'complete' THEN 0 ELSE 1 END,
            COALESCE(completed_at, created_at) DESC
          LIMIT 1`,
       )
-      .get<DocRow>(projectKey);
+      .get<DocRow>(projectKey, workspaceId);
 
     if (latest) {
       redirect(`/projects/${params.key.toLowerCase()}/almanac/${latest.id}`);

@@ -15,7 +15,7 @@ import { withAuth } from '@workos-inc/authkit-nextjs';
 import { v4 as uuid } from 'uuid';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,14 +41,16 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
 
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({ error: 'Workspace required' }, { status: 403 });
   const docs = await db
     .prepare(
       `SELECT id, repo_key, ref, status, title, created_at, completed_at
        FROM almanac_docs
-       WHERE project_key = ?
+       WHERE project_key = ? AND workspace_id = ?
        ORDER BY created_at DESC`,
     )
-    .all<DocListRow>(projectKey.toUpperCase());
+    .all<DocListRow>(projectKey.toUpperCase(), workspaceId);
 
   return NextResponse.json({ docs });
 }
@@ -81,7 +83,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const repoKey = body.repoKey.trim();
   const ref = typeof body.ref === 'string' && body.ref.trim() ? body.ref.trim() : 'main';
 
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({ error: 'Workspace required' }, { status: 403 });
 
   await ensureSchemaAsync();
   const db = getLibsqlDb();

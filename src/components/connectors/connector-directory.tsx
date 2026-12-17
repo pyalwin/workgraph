@@ -95,7 +95,7 @@ export function ConnectorDirectory({
   useEffect(() => {
     const anyRunning = Object.values(saved).some((s) => s.lastSyncStatus === 'running');
     if (!anyRunning) return;
-    const t = setInterval(loadSaved, 10_000);
+    const t = setInterval(() => { if (!document.hidden) void loadSaved(); }, 10_000);
     return () => clearInterval(t);
   }, [saved, loadSaved]);
 

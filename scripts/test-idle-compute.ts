@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ensureSchemaAsync, _resetSchemaInitForTests } from '../src/lib/db/init-schema-async';
+import { getLibsqlDb } from '../src/lib/db/libsql';
+import { ownedWorkspaceId } from '../src/lib/active-workspace';
+import { hashToken, verifyAgentToken } from '../src/lib/agent-auth';
+import { NextRequest } from 'next/server';
+
+test('fresh install, cold restart and agent ownership', async (t) => {
+  process.env.DATABASE_URL = 'file::memory:';
+  const db = getLibsqlDb();
+  t.after(() => db.raw.close());
+  await Promise.all([ensureSchemaAsync(), ensureSchemaAsync()]);
+  await db.exec(`
+    INSERT INTO workspace_config(id,auth_user_id) VALUES ('alpha','alice'), ('beta','bob'), ('legacy',NULL);
+    INSERT INTO agent_jobs(id,workspace_id,kind,next_retry_at) VALUES ('job','alpha','noop',NULL);
+    SELECT sync_marker, oauth_provider FROM workspace_connector_configs;
+    SELECT codex_available, gemini_available FROM agents;
+  `);
+  await db.prepare('INSERT INTO agents(id,workspace_id,user_id,token_hash) VALUES (?,?,?,?)')
+    .run('agent', 'alpha', 'alice', hashToken('test-token'));
+  _resetSchemaInitForTests();
+  const execute = t.mock.method(db.raw, 'execute');
+  const batch = t.mock.method(db.raw, 'batch');
+  await ensureSchemaAsync();
+  assert.equal(execute.mock.callCount(), 1);
+  assert.equal(batch.mock.callCount(), 0);
+  assert.equal(await ownedWorkspaceId('alice'), 'alpha');
+  assert.equal(await ownedWorkspaceId('unknown'), null);
+  const req = new NextRequest('https://example.org', { headers: { authorization: 'Bearer test-token' } });
+  assert.equal((await verifyAgentToken(req))?.workspaceId, 'alpha');
+  await db.exec("UPDATE workspace_config SET enabled=0 WHERE id='alpha'");
+  assert.equal(await verifyAgentToken(req), null);
+  assert.equal(await ownedWorkspaceId('alice'), null);
+});

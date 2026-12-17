@@ -16,6 +16,7 @@ import { getLibsqlDb } from './libsql';
 let _initPromise: Promise<void> | null = null;
 
 const DDL = `
+  CREATE TABLE IF NOT EXISTS workgraph_migrations (version TEXT PRIMARY KEY);
   -- Core entities
   CREATE TABLE IF NOT EXISTS goals (
     id TEXT PRIMARY KEY,
@@ -173,6 +174,8 @@ const DDL = `
     last_sync_items INTEGER,
     last_sync_error TEXT,
     last_sync_log TEXT,
+    sync_marker TEXT,
+    oauth_provider TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     UNIQUE(workspace_id, slot)
@@ -585,11 +588,16 @@ const DDL = `
     version TEXT,
     claude_available INTEGER,
     claude_version TEXT,
+    codex_available INTEGER,
+    codex_version TEXT,
+    gemini_available INTEGER,
+    gemini_version TEXT,
     paired_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_seen_at TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_agents_workspace_id ON agents(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_agents_user_id ON agents(user_id);
+  CREATE INDEX IF NOT EXISTS idx_agents_token_hash ON agents(token_hash);
 
   -- agent_pairing: transient rows used during the device-flow pairing dance.
   -- Deleted or expires; confirmed rows result in an agents row.
@@ -616,6 +624,8 @@ const DDL = `
     params TEXT NOT NULL DEFAULT '{}',
     result TEXT,
     assigned_to TEXT REFERENCES agents(id),
+    next_retry_at TEXT,
+    last_error TEXT,
     attempt INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     started_at TEXT,
@@ -623,6 +633,9 @@ const DDL = `
   );
   CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_kind ON agent_jobs(status, kind, created_at);
   CREATE INDEX IF NOT EXISTS idx_agent_jobs_workspace ON agent_jobs(workspace_id);
+  CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_retry ON agent_jobs(status, next_retry_at, created_at);
+  CREATE INDEX IF NOT EXISTS idx_agent_jobs_queue ON agent_jobs(workspace_id, created_at)
+    WHERE status = 'queued';
 
   -- job_events: streaming events emitted by the agent during a job.
   CREATE TABLE IF NOT EXISTS job_events (
@@ -743,28 +756,10 @@ const DDL = `
  * is swallowed.
  */
 async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promise<void> {
-  // Legacy schema cleanup: the production agent_jobs table was originally
-  // created with an `agent_id NOT NULL` column that the current code path
-  // doesn't write (we use `assigned_to` instead). DROP COLUMN failed —
-  // likely an index or other constraint on agent_id blocks it on Turso.
-  // The safest fix in beta (no live job data worth keeping) is to detect
-  // the legacy column and drop the table outright; the DDL block below
-  // will recreate it cleanly.
-  try {
-    const cols = await db
-      .prepare(`PRAGMA table_info(agent_jobs)`)
-      .all<{ name: string }>();
-    const hasLegacyAgentId = cols.some((c) => c.name === 'agent_id');
-    if (hasLegacyAgentId) {
-      // job_events references agent_jobs via FK ON DELETE CASCADE, so we
-      // drop it first to keep the order explicit.
-      await db.exec(`DROP TABLE IF EXISTS job_events`);
-      await db.exec(`DROP TABLE IF EXISTS agent_jobs`);
-      console.warn('[schema migration] dropped legacy agent_jobs (had agent_id NOT NULL); will be recreated by DDL.');
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[schema migration] legacy agent_jobs check failed (continuing):', msg);
+  // Never discard jobs or their event history during request startup.
+  const cols = await db.prepare('PRAGMA table_info(agent_jobs)').all<{ name: string; notnull: number }>();
+  if (cols.some((c) => c.name === 'agent_id' && c.notnull)) {
+    throw new Error('Legacy agent_jobs requires a data-preserving migration before startup');
   }
 
   const migrations: string[] = [
@@ -819,8 +814,7 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
     `ALTER TABLE tags ADD COLUMN workspace_id TEXT`,
     `ALTER TABLE entities ADD COLUMN workspace_id TEXT`,
     // Phase 4: bind workspace_config to the authenticated user. Existing
-    // rows stay NULL ("unclaimed") and get claimed by the first user who
-    // logs in. The first-user claim is performed by getUserWorkspaceId().
+    // rows stay unclaimed until an administrator assigns ownership.
     `ALTER TABLE workspace_config ADD COLUMN auth_user_id TEXT`,
   ];
   for (const sql of migrations) {
@@ -841,9 +835,7 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
       ) {
         continue;
       }
-      // Non-blocking: log but don't poison schema init for the entire
-      // process. Schema bugs caught here would otherwise 500 every request.
-      console.warn(`[schema migration] non-fatal failure for "${sql}":`, msg);
+      throw err;
     }
   }
 }
@@ -863,80 +855,72 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
  *   3. project_summaries.created_via set to 'jira-sync' for any row where
  *      the column is null (every row before this change came from JIRA).
  */
-async function backfillProjectConnectors(db: ReturnType<typeof getLibsqlDb>): Promise<void> {
-  try {
-    // 2. GitHub configs → project_connectors. Done first because it carries
-    // workspace_id explicitly per row, which we'll also use to resolve the
-    // workspace for JIRA backfill below.
-    await db.exec(`
-      INSERT OR IGNORE INTO project_connectors
-        (id, workspace_id, project_key, kind, ref, config, created_at, updated_at)
-      SELECT
-        'pc_gh_' || id,
-        workspace_id,
-        project_key,
-        'github',
-        repo,
-        json_object(
-          'defaultBranch', default_branch,
-          'pathPrefixes', json(path_prefixes),
-          'ticketPrefixes', json(ticket_prefixes),
-          'enabled', enabled
-        ),
-        created_at,
-        updated_at
-      FROM project_github_configs
-    `);
+async function backfillProjectConnectors(db: ReturnType<typeof getLibsqlDb>): Promise<boolean> {
+  // 2. GitHub configs → project_connectors. Done first because it carries
+  // workspace_id explicitly per row, which we'll also use to resolve the
+  // workspace for JIRA backfill below.
+  await db.exec(`
+    INSERT OR IGNORE INTO project_connectors
+      (id, workspace_id, project_key, kind, ref, config, created_at, updated_at)
+    SELECT
+      'pc_gh_' || id,
+      workspace_id,
+      project_key,
+      'github',
+      repo,
+      json_object(
+        'defaultBranch', default_branch,
+        'pathPrefixes', json(path_prefixes),
+        'ticketPrefixes', json(ticket_prefixes),
+        'enabled', enabled
+      ),
+      created_at,
+      updated_at
+    FROM project_github_configs
+  `);
 
-    // 1. JIRA backfill: one row per project_summaries entry. Use the
-    // workspace_id we can infer from an existing GitHub binding for the same
-    // project; if none, fall back to the first workspace in
-    // workspace_connector_configs (single-tenant case).
-    const fallbackRows = await db
-      .prepare(`SELECT workspace_id FROM workspace_connector_configs LIMIT 1`)
-      .all<{ workspace_id: string }>();
-    const fallbackWorkspace = fallbackRows[0]?.workspace_id ?? null;
+  // 1. JIRA backfill: one row per project_summaries entry. Use the
+  // workspace_id we can infer from an existing GitHub binding for the same
+  // project; if none, fall back to the first workspace in
+  // workspace_connector_configs (single-tenant case).
+  const fallbackRows = await db
+    .prepare(`SELECT workspace_id FROM workspace_connector_configs LIMIT 1`)
+    .all<{ workspace_id: string }>();
+  const fallbackWorkspace = fallbackRows[0]?.workspace_id ?? null;
 
-    if (fallbackWorkspace) {
-      await db
-        .prepare(`
-          INSERT OR IGNORE INTO project_connectors
-            (id, workspace_id, project_key, kind, ref, config, created_at, updated_at)
-          SELECT
-            'pc_jira_' || ps.project_key,
-            COALESCE(
-              (SELECT pgc.workspace_id FROM project_github_configs pgc
-                WHERE pgc.project_key = ps.project_key LIMIT 1),
-              ?
-            ),
-            ps.project_key,
-            'jira',
-            ps.project_key,
-            '{}',
-            COALESCE(ps.updated_at, datetime('now')),
-            datetime('now')
-          FROM project_summaries ps
-        `)
-        .run(fallbackWorkspace);
-    } else {
-      // No workspace_connector_configs rows yet — nothing to back JIRA
-      // bindings to. Skip; the next sync that creates a workspace connector
-      // will run this migration again on the next process start.
-      console.warn(
-        '[schema migration] skipping JIRA project_connectors backfill: no workspace_connector_configs rows yet',
-      );
-    }
-
-    // 3. Mark provenance for legacy rows.
-    await db.exec(`
-      UPDATE project_summaries
-      SET created_via = 'jira-sync'
-      WHERE created_via IS NULL
-    `);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[schema migration] project_connectors backfill non-fatal failure:', msg);
+  if (fallbackWorkspace) {
+    await db
+      .prepare(`
+        INSERT OR IGNORE INTO project_connectors
+          (id, workspace_id, project_key, kind, ref, config, created_at, updated_at)
+        SELECT
+          'pc_jira_' || ps.project_key,
+          COALESCE(
+            (SELECT pgc.workspace_id FROM project_github_configs pgc
+              WHERE pgc.project_key = ps.project_key LIMIT 1),
+            ?
+          ),
+          ps.project_key,
+          'jira',
+          ps.project_key,
+          '{}',
+          COALESCE(ps.updated_at, datetime('now')),
+          datetime('now')
+        FROM project_summaries ps
+      `)
+      .run(fallbackWorkspace);
+  } else if (await db.prepare('SELECT 1 FROM project_summaries LIMIT 1').get()) {
+    // Retry on the next cold start after a connector becomes available.
+    return false;
   }
+
+  // 3. Mark provenance for legacy rows.
+  await db.exec(`
+    UPDATE project_summaries
+    SET created_via = 'jira-sync'
+    WHERE created_via IS NULL
+  `);
+  return true;
 }
 
 /**
@@ -953,28 +937,32 @@ async function backfillWorkspaceScopedTables(db: ReturnType<typeof getLibsqlDb>)
     `UPDATE tags SET workspace_id = 'default' WHERE workspace_id IS NULL`,
     `UPDATE entities SET workspace_id = 'default' WHERE workspace_id IS NULL`,
   ];
-  for (const sql of statements) {
-    try {
-      await db.exec(sql);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`[schema migration] workspace backfill non-fatal failure for "${sql}":`, msg);
-    }
-  }
+  for (const sql of statements) await db.exec(sql);
 }
 
 export async function ensureSchemaAsync(): Promise<void> {
   if (_initPromise) return _initPromise;
   _initPromise = (async () => {
     const db = getLibsqlDb();
+    // Bump on schema or migration changes. Each deployment checks once
+    // per process, without repeating ALTERs and full-table backfills.
+    const version = '001-idle';
+    try {
+      const applied = await db.prepare('SELECT version FROM workgraph_migrations WHERE version = ?').get(version);
+      if (applied) return;
+    } catch (error) {
+      if (!/no such table: (main\.)?workgraph_migrations/i.test(String(error))) throw error;
+    }
     // Migrations run BEFORE the DDL so columns added since older deploys
     // are present on existing tables before any CREATE INDEX statement
     // tries to reference them. On a fresh install the migrations are
     // no-ops ("no such table") and the DDL creates the schema cleanly.
     await runAdditiveMigrations(db);
     await db.exec(DDL);
-    await backfillProjectConnectors(db);
+    const complete = await backfillProjectConnectors(db);
     await backfillWorkspaceScopedTables(db);
+    if (!complete) return;
+    await db.prepare('INSERT OR IGNORE INTO workgraph_migrations (version) VALUES (?)').run(version);
   })();
   // Don't cache a rejected promise — a transient DDL failure should not
   // permanently break every subsequent caller until the process restarts.

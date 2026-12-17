@@ -58,26 +58,15 @@ export async function verifyAgentToken(
   await ensureSchemaAsync();
   const db = getLibsqlDb();
 
-  // Load all active agents (number is small — one per paired machine).
-  // We do a constant-time comparison client-side so as not to leak timing
-  // through the database lookup.
-  const rows = await db
+  // Reject stale pairings if workspace ownership has changed.
+  const row = await db
     .prepare(
-      `SELECT id, workspace_id, user_id, token_hash
-       FROM agents
-       ORDER BY paired_at DESC`,
+      `SELECT a.id, a.workspace_id, a.user_id, a.token_hash
+       FROM agents a JOIN workspace_config w ON w.id = a.workspace_id
+       WHERE a.token_hash = ? AND w.auth_user_id = a.user_id AND w.enabled = 1`,
     )
-    .all<{ id: string; workspace_id: string; user_id: string; token_hash: string }>();
+    .get<{ id: string; workspace_id: string; user_id: string; token_hash: string }>(incoming);
 
-  for (const row of rows) {
-    if (secureCompareHex(incoming, row.token_hash)) {
-      return {
-        agentId: row.id,
-        workspaceId: row.workspace_id,
-        userId: row.user_id,
-      };
-    }
-  }
-
-  return null;
+  if (!row || !secureCompareHex(incoming, row.token_hash)) return null;
+  return { agentId: row.id, workspaceId: row.workspace_id, userId: row.user_id };
 }

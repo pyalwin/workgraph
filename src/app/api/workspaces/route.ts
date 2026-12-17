@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
-import { getUserWorkspaceId, userHasWorkspace } from '@/lib/active-workspace';
+import { userHasWorkspace } from '@/lib/active-workspace';
 import {
   createWorkspaceConfig,
   listWorkspaceConfigsForUser,
@@ -17,10 +17,6 @@ export async function GET() {
     const { user } = await withAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    // Resolving the user's workspace also performs the first-time claim
-    // for legacy unclaimed rows; do it before listing so the freshly
-    // claimed workspace shows up in the response.
-    await getUserWorkspaceId();
     const workspaces = await listWorkspaceConfigsForUser(user.id);
     return NextResponse.json({
       workspaces,

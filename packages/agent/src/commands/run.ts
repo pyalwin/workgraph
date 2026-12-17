@@ -10,7 +10,9 @@ import { AGENT_VERSION } from '../version.js';
 import type { Job, AgentConfig } from '../types.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
-const POLL_WAIT_MS = 25_000;
+// Wait locally so an idle agent doesn't keep a serverless function alive.
+const IDLE_MIN_MS = 2_000;
+const IDLE_MAX_MS = 30_000;
 // Backoff schedule for transient errors (network blips, 5xx).
 // Exponential up to a cap, with jitter so multiple agents don't sync up.
 const TRANSIENT_BACKOFF_MIN_MS = 5_000;
@@ -125,7 +127,7 @@ async function sendHeartbeat(config: AgentConfig): Promise<'ok' | 'auth' | 'othe
 }
 
 // ────────────────────────────────────────────────────────────────
-// Poll loop — long-polls for the next job.
+// Poll loop — checks for the next job.
 // ────────────────────────────────────────────────────────────────
 
 async function pollLoop(
@@ -134,13 +136,14 @@ async function pollLoop(
   stop: (reason: string) => void,
 ): Promise<void> {
   let authFailures = 0;
+  let idleMs = IDLE_MIN_MS;
   let transientBackoffMs = TRANSIENT_BACKOFF_MIN_MS;
 
   while (isRunning()) {
     try {
       const result = (await apiFetch(
         '/api/agent/jobs/poll',
-        { method: 'POST', body: { wait_ms: POLL_WAIT_MS } },
+        { method: 'POST', body: { wait_ms: 0 } },
         config,
       )) as { job: Job | null } | null;
 
@@ -151,13 +154,12 @@ async function pollLoop(
       transientBackoffMs = TRANSIENT_BACKOFF_MIN_MS;
 
       if (job) {
-        // Run the job asynchronously so the poll loop continues immediately.
-        // For now there is no concurrency limit — jobs run one at a time because
-        // the poll loop blocks here. A later version can add a task pool.
+        idleMs = IDLE_MIN_MS;
         await executeJob(job, config);
+      } else {
+        await sleep(idleMs);
+        idleMs = Math.min(idleMs * 2, IDLE_MAX_MS);
       }
-
-      // If job was null (timeout), immediately re-poll — no sleep needed.
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const isAuth = err instanceof ApiError && (err.status === 401 || err.status === 403);
