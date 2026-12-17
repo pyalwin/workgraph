@@ -33,6 +33,8 @@ const DDL = `
     digest TEXT,
     content TEXT,
     checked_at INTEGER,
+    last_success_at INTEGER,
+    manual_at INTEGER,
     status TEXT NOT NULL DEFAULT 'pending'
   );
   CREATE INDEX IF NOT EXISTS idx_briefing_renew ON google_briefings(renew_at);
@@ -978,25 +980,44 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '003-item-ownership';
+    const version = '004-briefing-recovery';
+    let previous = false;
     try {
-      const applied = await db.prepare('SELECT version FROM workgraph_migrations WHERE version = ?').get(version);
-      if (applied) return;
+      const applied = await db.prepare(
+        "SELECT version FROM workgraph_migrations WHERE version IN (?, '003-item-ownership') ORDER BY version DESC LIMIT 1",
+      ).get<{version: string}>(version);
+      if (applied?.version === version) return;
+      previous = applied?.version === '003-item-ownership';
     } catch (error) {
       if (!/no such table: (main\.)?workgraph_migrations/i.test(String(error))) throw error;
     }
-    // Migrations run BEFORE the DDL so columns added since older deploys
-    // are present on existing tables before any CREATE INDEX statement
-    // tries to reference them. On a fresh install the migrations are
-    // no-ops ("no such table") and the DDL creates the schema cleanly.
-    await runAdditiveMigrations(db);
-    await db.exec(DDL);
-    // Use execute directly because the DDL splitter cannot parse a trigger body.
-    await db.raw.execute(`CREATE TRIGGER IF NOT EXISTS reset_empty_chunk_item
-      AFTER UPDATE OF title, body, source, source_id, item_type, metadata, author, url, created_at ON work_items
-      BEGIN DELETE FROM empty_chunk_items WHERE item_id=NEW.id; END`);
-    const complete = await backfillProjectConnectors(db);
-    await backfillWorkspaceScopedTables(db);
+    let complete = true;
+    if (!previous) {
+      // Migrations run BEFORE the DDL so columns added since older deploys
+      // are present on existing tables before any CREATE INDEX statement
+      // tries to reference them. On a fresh install the migrations are
+      // no-ops ("no such table") and the DDL creates the schema cleanly.
+      await runAdditiveMigrations(db);
+      await db.exec(DDL);
+      // Use execute directly because the DDL splitter cannot parse a trigger body.
+      await db.raw.execute(`CREATE TRIGGER IF NOT EXISTS reset_empty_chunk_item
+        AFTER UPDATE OF title, body, source, source_id, item_type, metadata, author, url, created_at ON work_items
+        BEGIN DELETE FROM empty_chunk_items WHERE item_id=NEW.id; END`);
+      complete = await backfillProjectConnectors(db);
+      await backfillWorkspaceScopedTables(db);
+    }
+    // Upgrade existing connections without repeating unrelated table migrations.
+    const columns = await db.prepare('PRAGMA table_info(google_briefings)').all<{name:string}>();
+    for (const name of ['last_success_at', 'manual_at']) {
+      if (columns.some(c => c.name === name)) continue;
+      try {
+        await db.raw.execute(`ALTER TABLE google_briefings ADD COLUMN ${name} INTEGER`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
+    }
+    // Older versions also set checked_at on failure. Only ready rows are reliable.
+    await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
     if (!complete) return;
     await db.prepare('INSERT OR IGNORE INTO workgraph_migrations (version) VALUES (?)').run(version);
   })();

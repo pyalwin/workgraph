@@ -1,4 +1,4 @@
-import { BriefingUpdates } from './briefing-updates';
+import { BriefingUpdates, RefreshBriefing } from './briefing-updates';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { getLibsqlDb } from '@/lib/db/libsql';
@@ -13,8 +13,8 @@ export async function Briefing() {
   const workspace = await ownedWorkspaceId(user.id);
   if (!workspace) return null;
   const row = await getLibsqlDb().prepare(
-    'SELECT content, checked_at, status FROM google_briefings WHERE workspace_id=? AND owner=?',
-  ).get<{ content: string | null; checked_at: number | null; status: string }>(workspace, user.id);
+    'SELECT content, checked_at, last_success_at, status FROM google_briefings WHERE workspace_id=? AND owner=?',
+  ).get<{ content: string | null; checked_at: number | null; last_success_at: number | null; status: string }>(workspace, user.id);
   const items: Suggestion[] = row?.content ? JSON.parse(decrypt(row.content)) : [];
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-slate-800">
@@ -32,8 +32,9 @@ export async function Briefing() {
         {items.map((item, index) => <p key={index}>{item.text}{' '}
           <a className="underline" href={item.href} target="_blank" rel="noreferrer">Open in {item.title}</a>
         </p>)}
+        <RefreshBriefing key={row.checked_at} />
         <form action="/api/google/disconnect" method="post" className="flex flex-wrap justify-between gap-2 text-sm text-slate-500">
-          <span>{row.checked_at ? 'Checked ' + new Date(row.checked_at).toUTCString() : 'Read-only access'}</span>
+          <span>{row.last_success_at ? 'Last successful check ' + new Date(row.last_success_at).toUTCString() : 'No confirmed check time yet'}</span>
           <button type="submit" className="underline">Disconnect and clear briefing</button>
         </form>
       </>}

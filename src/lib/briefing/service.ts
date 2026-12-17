@@ -74,9 +74,10 @@ export async function refreshBriefing(generation: string, generate = summarize) 
     const token = await accessToken(row);
     const sources = await snapshot(token);
     const digest = hash(JSON.stringify(sources));
+    const checkedAt = Date.now();
     if (row.digest === digest) {
-      await db.prepare("UPDATE google_briefings SET status='ready',checked_at=? WHERE generation=?")
-        .run(Date.now(), generation);
+      await db.prepare("UPDATE google_briefings SET status='ready',checked_at=?,last_success_at=? WHERE generation=?")
+        .run(checkedAt, checkedAt, generation);
       return;
     }
     const active = await db.prepare(
@@ -86,8 +87,8 @@ export async function refreshBriefing(generation: string, generate = summarize) 
     if (!active) return;
     const result = await generate(row.workspace_id, sources);
     await db.prepare(
-      "UPDATE google_briefings SET content=?,digest=?,status='ready',checked_at=? WHERE generation=?",
-    ).run(encrypt(JSON.stringify(result)), digest, Date.now(), generation);
+      "UPDATE google_briefings SET content=?,digest=?,status='ready',checked_at=?,last_success_at=? WHERE generation=?",
+    ).run(encrypt(JSON.stringify(result)), digest, checkedAt, checkedAt, generation);
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     const budget = message.includes('budget reached') || message.includes('call limit reached');
@@ -97,5 +98,30 @@ export async function refreshBriefing(generation: string, generate = summarize) 
     if (!budget) throw new Error('Briefing refresh failed');
   } finally {
     await emitWorkspaceEvent(row.workspace_id, 'briefing.changed');
+  }
+}
+
+export const manualCooldownMs = 5 * 60_000;
+
+export async function requestBriefingRefresh(workspace: string, owner: string, now = Date.now()) {
+  if (!briefingEnabled()) return 'unavailable';
+  await ensureSchemaAsync();
+  const db = getLibsqlDb();
+  // Claim the cooldown in a single statement across tabs and server instances.
+  const claim = await db.prepare(
+    `UPDATE google_briefings SET manual_at=?
+     WHERE workspace_id=? AND owner=? AND (manual_at IS NULL OR manual_at<=?)
+       AND EXISTS (SELECT 1 FROM workspace_config w WHERE w.id=google_briefings.workspace_id
+         AND w.enabled=1 AND w.auth_user_id=google_briefings.owner)
+     RETURNING generation`,
+  ).get<{generation:string}>(now, workspace, owner, now - manualCooldownMs);
+  if (!claim) return 'unavailable';
+  try {
+    await enqueue(claim.generation, 'manual-' + now);
+    return 'queued';
+  } catch {
+    await db.prepare('UPDATE google_briefings SET manual_at=NULL WHERE generation=? AND manual_at=?')
+      .run(claim.generation, now);
+    return 'failed';
   }
 }

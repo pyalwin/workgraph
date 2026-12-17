@@ -6,6 +6,7 @@ An idle workspace has no scheduled scan, app-server stream, queue check or model
 | --- | --- |
 | Google consent | Queue one registration for the connection generation. Roll back the local connection if enqueue fails. |
 | Successful watch registration | Request a snapshot and sleep durably until the renewal margin. Stop on a missing connection, changed owner, disabled workspace or superseded deadline. |
+| User selects Refresh briefing | Atomically claim a five-minute cooldown on the owned connection. Queue one snapshot through the existing Google event path. Release the claim if enqueue fails. Never schedule a follow-up poll. |
 | Valid Google push | Deliver a stable event ID, debounce per generation, compare the snapshot digest and apply spending limits before AI generation. |
 | Sync command or connector event | Run the requested sync. Changed Jira records fan out anomaly checks. A manual bulk event can still request a full sweep. |
 | Changed records or new notes | Index pending records for that workspace. A full batch can trigger a continuation. No automatic scan of idle workspaces. |

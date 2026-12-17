@@ -14,6 +14,12 @@ Output is limited to four suggestions and 550 tokens. Each workspace has 12 atte
 
 Connecting sends a watch registration event. Inngest sleeps until the earlier of 23 hours and 80% of the shorter watch lifetime, then sends a single renewal for that generation. Registration requests a snapshot to catch missed pushes. There is no global sweep. If registration exhausts retries, inspect the failed Inngest run and replay it or reconnect. A meeting crossing the 24-hour boundary alone does not produce a Google notification. Disconnect deletes the connection, tokens and briefing, attempts to stop both watches, and makes previous generation IDs unusable. Google account access can also be revoked in Google Account settings. The daily usage counter survives disconnect. Disable new connections only after disconnecting pilot accounts if immediate token removal is required.
 
+## Recover a stale briefing
+
+**Refresh briefing** sends a same-origin authenticated POST to `/api/google/refresh`. The server resolves the workspace from the session. A connection can request a snapshot once every five minutes across all tabs. The endpoint returns 202 after enqueue, 429 if no eligible connection can claim the request, 403 for unauthorized requests or 503 when delivery fails. A failed enqueue releases its own cooldown. Google pushes continue during the cooldown.
+
+The worker applies the same debounce, digest check and spending limits to all requests. **Last successful check** advances on successful reads with unchanged input or after saving new suggestions. Errors and budget limits preserve the previous success time and suggestions. During upgrade, only previously ready rows receive a confirmed time. A manual refresh does not recreate expired Google watches. If fresh data appears only after manual requests, inspect registration and reconnect if needed.
+
 ## Pilot setup
 
 1. Use a dedicated staging project with Gmail API, Calendar API and Pub/Sub enabled. Register an OAuth web app with the exact callback `https://HOST/api/oauth/callback` and add a consenting test user. Use a verified HTTPS domain for Calendar notifications.
