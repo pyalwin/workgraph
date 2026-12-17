@@ -1,7 +1,6 @@
 'use client';
 
 import { ReactNode } from 'react';
-import { AgentInstallNudge } from '@/components/workspace/agent-install-nudge';
 import { Capture } from '@/components/chat/capture';
 import { SuggestedConnectorsBanner } from '@/components/connectors/suggested-connectors-banner';
 import { Toaster } from '@/components/shared/toast';
@@ -23,7 +22,6 @@ export function WorkspaceAppShell({ children }: { children: ReactNode }) {
   return (
     <>
       <Topbar />
-      <AgentInstallNudge />
       <SuggestedConnectorsBanner />
       <main>{children}</main>
       <Capture />

@@ -97,7 +97,7 @@ export async function chunkAllPending(opts: { force?: boolean; limit?: number } 
   const idRows = await db
     .prepare(
       `SELECT wi.id FROM work_items wi
-       ${force ? '' : 'LEFT JOIN item_chunks ic ON ic.item_id = wi.id WHERE ic.id IS NULL'}
+       ${force ? '' : 'WHERE NOT EXISTS (SELECT 1 FROM item_chunks ic WHERE ic.item_id=wi.id) AND NOT EXISTS (SELECT 1 FROM empty_chunk_items e WHERE e.item_id=wi.id)'}
        ORDER BY wi.created_at DESC
        LIMIT ?`,
     )
@@ -119,7 +119,16 @@ export async function chunkAllPending(opts: { force?: boolean; limit?: number } 
     for (const item of rows) {
       const c = chunkItem(item);
       processed += 1;
-      if (c.length === 0) continue;
+      if (c.length === 0) {
+        // Avoid repeatedly scanning short items and starving the next batch.
+        // Check for concurrent edits before caching the empty result.
+        await db.prepare(`INSERT OR IGNORE INTO empty_chunk_items(item_id)
+          SELECT id FROM work_items WHERE id=? AND source=? AND source_id=? AND item_type=?
+          AND title=? AND body IS ? AND author IS ? AND url IS ? AND metadata IS ? AND created_at=?`)
+          .run(item.id, item.source, item.source_id, item.item_type, item.title, item.body,
+            item.author, item.url, item.metadata, item.created_at);
+        continue;
+      }
       await persistChunks(item.id, c);
       chunks += c.length;
     }

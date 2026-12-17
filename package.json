@@ -12,6 +12,7 @@
     "packages/*"
   ],
   "scripts": {
+    "test:hosted": "tsx --test scripts/test-briefing.ts scripts/test-idle-compute.ts scripts/test-low-resource.ts scripts/test-embedding-timeout.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
@@ -50,6 +51,7 @@
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "inngest": "^4.2.6",
+    "jose": "^6.2.2",
     "jsdom": "^29.1.1",
     "lucide-react": "^1.8.0",
     "marked": "^18.0.0",

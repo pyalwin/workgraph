@@ -186,6 +186,8 @@ export interface DirectAPIConnector {
     items: unknown[];
     cursor: string | null;
     syncMarker?: string;
+    // Stale incremental marker. Continue the remaining pages in initial mode.
+    restart?: boolean;
   }>;
 
   // Optional follow-up to fetch full details for each list result.

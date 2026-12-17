@@ -30,10 +30,6 @@ export function ChatPageClient() {
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(threadIdFromUrl);
   const [val, setVal] = useState('');
-  const [backend, setBackend] = useState<string>('sdk');
-  const [backends, setBackends] = useState<Array<{ id: string; label: string; available: boolean }>>([
-    { id: 'sdk', label: 'Vercel AI SDK', available: true },
-  ]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const threadIdRef = useRef<string | null>(threadIdFromUrl);
@@ -42,8 +38,8 @@ export function ChatPageClient() {
     transport: new DefaultChatTransport({
       api: '/api/chat',
       prepareSendMessagesRequest: ({ id, messages: msgs, body }) => {
-        const b = (body ?? {}) as { id?: string; backend?: string };
-        return { body: { id: b.id ?? id, messages: msgs, backend: b.backend ?? 'sdk' } };
+        const b = (body ?? {}) as { id?: string };
+        return { body: { id: b.id ?? id, messages: msgs } };
       },
     }),
   });
@@ -59,11 +55,6 @@ export function ChatPageClient() {
 
   useEffect(() => {
     refreshThreads();
-    fetch('/api/chat/backends')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        if (j?.backends) setBackends(j.backends);
-      });
   }, [refreshThreads]);
 
   // Reload thread messages when active thread changes
@@ -133,10 +124,10 @@ export function ChatPageClient() {
         setActiveThreadId(id);
         router.replace(`/chat?thread=${id}`);
       }
-      sendMessage({ text: content }, { body: { id, backend } });
+      sendMessage({ text: content }, { body: { id } });
       setVal('');
     },
-    [val, isStreaming, sendMessage, router, backend],
+    [val, isStreaming, sendMessage, router],
   );
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -241,20 +232,6 @@ export function ChatPageClient() {
               rows={1}
             />
             <div className="chat-composer-actions">
-              <select
-                className="chat-backend-select"
-                value={backend}
-                onChange={(e) => setBackend(e.target.value)}
-                disabled={isStreaming}
-                title="Backend"
-              >
-                {backends.map((b) => (
-                  <option key={b.id} value={b.id} disabled={!b.available}>
-                    {b.label}
-                    {!b.available ? ' (not installed)' : ''}
-                  </option>
-                ))}
-              </select>
               {isStreaming ? (
                 <button type="button" className="chat-composer-btn" onClick={stop}>
                   Stop

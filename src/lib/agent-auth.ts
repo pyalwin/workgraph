@@ -6,6 +6,7 @@
  * Comparison uses timingSafeEqual to prevent timing attacks.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import type { NextRequest } from 'next/server';
 import { ensureSchemaAsync } from './db/init-schema-async';
@@ -46,6 +47,7 @@ function secureCompareHex(a: string, b: string): boolean {
 export async function verifyAgentToken(
   req: NextRequest | Request,
 ): Promise<AgentIdentity | null> {
+  if (!legacyAgentEnabled) return null;
   const authHeader = req.headers.get('authorization');
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;

@@ -10,7 +10,6 @@ import { optionsForSlot } from '@/lib/connectors/preset-mapping';
 import { SettingsAdvancedSection } from '@/components/settings/settings-advanced-section';
 import { SettingsAccountSection } from '@/components/settings/settings-account-section';
 import { AIProvidersSection } from '@/components/ai/ai-providers-section';
-import { AITaskBackendsSection } from '@/components/ai/ai-task-backends-section';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 type Tab = 'profile' | 'connectors' | 'workspaces' | 'ai' | 'advanced';
@@ -66,7 +65,6 @@ export default function SettingsPage() {
         {tab === 'ai' && (
           <>
             <AIProvidersSection />
-            <AITaskBackendsSection />
           </>
         )}
         {tab === 'advanced' && <SettingsAdvancedSection />}

@@ -8,6 +8,7 @@
  * credentials. The user_code is the anti-abuse gate.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { NextResponse } from 'next/server';
 import { v4 as uuid } from 'uuid';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
@@ -31,6 +32,7 @@ function generateUserCode(): string {
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
+  if (!legacyAgentEnabled) return NextResponse.json({ error: 'Local repository analysis is disabled' }, { status: 410 });
   try {
     await ensureSchemaAsync();
     const db = getLibsqlDb();

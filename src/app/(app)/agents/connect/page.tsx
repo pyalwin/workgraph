@@ -13,12 +13,17 @@
  * "Connect" without typing.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
 type State = 'idle' | 'submitting' | 'success' | 'error';
 
 export default function AgentsConnectPage() {
+  return legacyAgentEnabled ? <Pairing /> : <p>Workgraph uses hosted AI. No installation is required.</p>;
+}
+
+function Pairing() {
   const searchParams = useSearchParams();
   const prefillCode = searchParams.get('code') ?? '';
 

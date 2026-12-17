@@ -30,6 +30,11 @@ export async function embed(text: string, _model: EmbeddingModel = TEXT_MODEL): 
       model: HF_MODEL,
       inputs: input,
       provider: 'hf-inference',
+    }, {
+      signal: controller.signal,
+      retry_on_error: false,
+      // The provider discovery request otherwise ignores the signal.
+      fetch: (input, init) => fetch(input, { ...init, signal: controller.signal }),
     });
     if (!Array.isArray(result) || result.length === 0) {
       throw new Error(`HF embed returned no embedding for model ${HF_MODEL}`);

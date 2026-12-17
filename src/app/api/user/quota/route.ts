@@ -5,7 +5,7 @@ import { getMonthlyUsage } from '@/lib/ai/usage-store';
 
 export const dynamic = 'force-dynamic';
 
-const DEFAULT_WORKSPACE_ID = process.env.WORKGRAPH_WORKSPACE_ID?.trim() || 'default';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 
 /**
  * Returns the workspace's current monthly AI usage and remaining free-tier
@@ -17,7 +17,8 @@ export async function GET(req: NextRequest) {
   const { user } = await withAuth();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const workspaceId = req.nextUrl.searchParams.get('workspaceId') ?? DEFAULT_WORKSPACE_ID;
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({ error: 'Workspace required' }, { status: 403 });
   const [quota, usage] = await Promise.all([getQuota(workspaceId), getMonthlyUsage(workspaceId)]);
 
   return NextResponse.json({

@@ -92,7 +92,7 @@ function getActiveProvider(): AIProviderId {
   return 'gateway';
 }
 
-export function getModel(task: AITask) {
+export function getModel(task: AITask, workspaceId?: string) {
   const providerId = getActiveProvider();
   const { apiKey, baseURL, source } = readCredentials(providerId);
 
@@ -122,7 +122,7 @@ export function getModel(task: AITask) {
   // Metering wrapper meters every AI call regardless of caller path —
   // sync, project-summary, decisions, narratives, chat. No-op for BYOK.
   // Pass modelId so the middleware can compute cost from the pricing map.
-  return wrapLanguageModel({ model: baseModel, middleware: meteringMiddleware(task, modelId) });
+  return wrapLanguageModel({ model: baseModel, middleware: meteringMiddleware(task, modelId, workspaceId) });
 }
 
 export function getActiveProviderId(): AIProviderId {

@@ -43,7 +43,7 @@ export const chunkEmbedRun = inngest.createFunction(
     await ensureSchemaAsync();
 
     const chunked = await step.run('chunk-pending', () =>
-      chunkAllPending({ force: false }),
+      chunkAllPending({ force: false, limit: 500 }),
     );
 
     // No chunks pending and no chunks waiting on embeddings — early exit
@@ -52,7 +52,7 @@ export const chunkEmbedRun = inngest.createFunction(
       // embedAllPending already filters to chunks lacking embedding meta.
       // Cap concurrency conservatively so we don't fan out hundreds of
       // simultaneous embedding requests on a back-filled DB.
-      return embedAllPending({ concurrency: 4 });
+      return embedAllPending({ concurrency: 4, limit: 100 });
     });
 
     return {

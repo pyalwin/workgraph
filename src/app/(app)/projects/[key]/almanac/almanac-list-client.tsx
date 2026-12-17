@@ -8,6 +8,7 @@
  * POSTs /api/almanac/docs and navigates to the doc detail page.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -524,7 +525,7 @@ export function AlmanacListClient({ projectKey }: { projectKey: string }) {
             </p>
             <h1 className="proj-header-title" style={{ marginBottom: 0 }}>Almanac docs</h1>
           </div>
-          {!showForm && (
+          {legacyAgentEnabled && !showForm && (
             <button
               type="button"
               style={{
@@ -569,9 +570,9 @@ export function AlmanacListClient({ projectKey }: { projectKey: string }) {
             No almanac docs yet
           </p>
           <p style={{ fontSize: 13 }}>
-            Generate your first doc to get a comprehensive technical overview of a repo.
+            {legacyAgentEnabled ? 'Generate your first technical overview.' : 'Repository generation is disabled for this installation.'}
           </p>
-          {!showForm && (
+          {legacyAgentEnabled && !showForm && (
             <button
               type="button"
               style={{

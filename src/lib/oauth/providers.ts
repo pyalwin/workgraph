@@ -96,6 +96,17 @@ export const OAUTH_PROVIDERS: Record<string, OAuthProvider> = {
     mcpServerUrl: 'https://mcp.linear.app/sse',
     metadataUrl: 'https://mcp.linear.app/.well-known/oauth-authorization-server',
   },
+  google_briefing: {
+    source: 'google',
+    label: 'Google briefing',
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    defaultScopes: [
+      'https://www.googleapis.com/auth/gmail.readonly',
+      'https://www.googleapis.com/auth/calendar.events.readonly',
+    ],
+    extraAuthParams: { access_type: 'offline', prompt: 'consent' },
+  },
   google: {
     source: 'google',
     label: 'Google Workspace',

@@ -1,0 +1,146 @@
+import { MockLanguageModelV3 } from 'ai/test';
+import { getMonthlyUsage } from '../src/lib/ai/usage-store';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { randomBytes } from 'node:crypto';
+import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { getLibsqlDb } from '../src/lib/db/libsql';
+import { decrypt } from '../src/lib/crypto';
+import { connectBriefing, disconnect, refreshBriefing } from '../src/lib/briefing/service';
+import { reserveCall, summarize } from '../src/lib/briefing/model';
+import { inngest } from '../src/inngest/client';
+import { POST } from '../src/app/api/google/push/route';
+import { legacyMailOwner } from '../src/lib/briefing/legacy';
+
+test('Google briefing lifecycle with isolated test data', async t => {
+  Object.assign(process.env, {
+    DATABASE_URL: 'file::memory:', WORKGRAPH_SECRET_KEY: randomBytes(32).toString('hex'),
+    GOOGLE_BRIEFING_ENABLED: 'true', OAUTH_GOOGLE_CLIENT_ID: 'test', OAUTH_GOOGLE_CLIENT_SECRET: 'test',
+    OAUTH_REDIRECT_BASE_URL: 'https://test.example', GOOGLE_GMAIL_TOPIC: 'test',
+    GOOGLE_PUSH_SUBSCRIPTION: 'test', GOOGLE_PUSH_SERVICE_ACCOUNT: 'test', AI_GATEWAY_API_KEY: 'test',
+    WORKGRAPH_LEGACY_MAIL_WORKSPACE: 'a',
+  });
+  await ensureSchemaAsync();
+  const db = getLibsqlDb();
+  t.after(() => db.raw.close());
+  await db.exec("INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob')");
+  assert.equal(await legacyMailOwner('a'), false);
+  let calendar: { id: string; token: string } | undefined;
+  let snippet = 'Please send your proposal';
+  let reads = 0;
+  let stops = 0;
+  let sent = 0;
+  const deliveries = new Set<string>();
+  t.mock.method(inngest, 'send', async (event: { id: string; data: object }) => {
+    assert.deepEqual(Object.keys(event.data), ['generation']);
+    deliveries.add(event.id);
+    sent++;
+  });
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const jwk = { ...await exportJWK(publicKey), kid: 'fixture' };
+  const expiry = String(Date.now() + 604800_000);
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/certs')) return Response.json({ keys: [jwk] });
+    if (url.endsWith('/profile')) return Response.json({ emailAddress: 'alice@example.com' });
+    if (url.endsWith('/events/watch')) {
+      calendar = JSON.parse(String(init.body));
+      return Response.json({ resourceId: 'calendar', expiration: expiry });
+    }
+    if (url.endsWith('/watch')) return Response.json({ expiration: expiry });
+    if (url.includes('/threads?')) {
+      reads++;
+      return Response.json({ threads: [{ id: 'ab12', snippet }] });
+    }
+    if (url.includes('/events?')) return Response.json({ items: [
+      { start: { date: '2026-01-01' }, htmlLink: 'https://calendar.google.com/event', summary: 'Meeting' },
+      { start: {}, htmlLink: 'https://calendar.google.com.evil.example/', summary: 'Invalid link' },
+    ] });
+    if (url.endsWith('/stop')) { stops++; return new Response(null, { status: 204 }); }
+    throw new Error('Unexpected request');
+  });
+  await connectBriefing('a', 'alice', 'token', 'refresh', new Date(Date.now() + 3600000).toISOString());
+  const row = await db.prepare('SELECT * FROM google_briefings').get<{ generation: string; refresh_enc: string }>();
+  assert.ok(row);
+  assert.notEqual(row.refresh_enc, 'refresh');
+  let calls = 0;
+  const refresh = () => refreshBriefing(row.generation, async (workspace, sources) => {
+    assert.equal(workspace, 'a');
+    assert.equal(sources.length, 2);
+    calls++;
+    return [{ text: 'Test suggestion', href: sources[0].href, title: 'Gmail' }];
+  });
+  await refresh();
+  await refresh();
+  assert.equal(calls, 1);
+  assert.ok(calendar);
+  const push = (token: string) => POST(new Request('https://test.example/api/google/push', {
+    method: 'POST', headers: {
+      'x-goog-channel-id': calendar!.id, 'x-goog-resource-id': 'calendar',
+      'x-goog-channel-token': token, 'x-goog-message-number': '123',
+    },
+  }));
+  assert.equal((await POST(new Request('https://test.example/api/google/push'))).status, 401);
+  await push('wrong');
+  assert.equal(sent, 1);
+  await push(calendar.token);
+  await push(calendar.token);
+  assert.equal(deliveries.size, 2);
+  const gmail = async (email: string, subscription: string, audience = 'https://test.example/api/google/push') => {
+    const jwt = await new SignJWT({ email, email_verified: true })
+      .setProtectedHeader({ alg: 'RS256', kid: 'fixture' }).setAudience(audience)
+      .setIssuer('https://accounts.google.com').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    const data = Buffer.from(JSON.stringify({ emailAddress: 'Alice@example.com', historyId: '42' })).toString('base64url');
+    return POST(new Request('https://test.example/api/google/push', {
+      method: 'POST', headers: { authorization: 'Bearer ' + jwt },
+      body: JSON.stringify({ message: { messageId: 'message', data }, subscription }),
+    }));
+  };
+  assert.equal((await gmail('other', 'test')).status, 403);
+  assert.equal((await gmail('test', 'other')).status, 403);
+  assert.equal((await gmail('test', 'test', 'wrong')).status, 401);
+  assert.equal((await gmail('test', 'test')).status, 204);
+  assert.equal(deliveries.size, 3);
+  snippet = 'Updated';
+  await refresh();
+  assert.equal(calls, 2);
+  const saved = await db.prepare('SELECT content FROM google_briefings').get<{ content: string }>();
+  assert.ok(saved && !saved.content.includes('suggestion'));
+  assert.equal(JSON.parse(decrypt(saved.content))[0].text, 'Test suggestion');
+  await db.exec("UPDATE workspace_config SET enabled=0 WHERE id='a'");
+  await refresh();
+  assert.equal(reads, 3);
+  await disconnect('a', 'bob');
+  assert.equal(stops, 0);
+  await disconnect('a', 'alice');
+  assert.equal(stops, 2);
+  await push(calendar.token);
+  assert.equal(sent, 4);
+  assert.equal(await db.prepare('SELECT * FROM google_briefings').get(), undefined);
+  assert.deepEqual(await summarize('a', []), []);
+  for (let i = 0; i < 12; i++) assert.equal(await reserveCall('a'), true);
+  assert.equal(await reserveCall('a'), false);
+  assert.equal(await reserveCall('b'), true);
+  const model = new MockLanguageModelV3({
+    doGenerate: {
+      content: [{ type: 'text', text: JSON.stringify({ items: [
+        { source: 0, text: 'Prepare the proposal' }, { source: 99, text: 'Invented reference' },
+      ] }) }],
+      finishReason: { unified: 'stop', raw: 'stop' },
+      usage: {
+        inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 20, text: 20, reasoning: 0 },
+      },
+      warnings: [],
+    },
+  });
+  const sources = [{ title: 'Gmail', href: 'https://mail.google.com/mail/u/0/#all/abc', excerpt: 'Proposal' }];
+  const items = await summarize('b', sources, model);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].href, sources[0].href);
+  assert.equal((await getMonthlyUsage('b')).totalCalls, 1);
+  assert.equal((await getMonthlyUsage('a')).totalCalls, 0);
+  process.env.WORKGRAPH_FREE_LIMIT_TOTAL = '1';
+  await assert.rejects(summarize('b', sources, model), /monthly call limit/);
+  assert.equal(model.doGenerateCalls.length, 1);
+});

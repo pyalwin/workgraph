@@ -3,11 +3,13 @@ import { test } from 'node:test';
 import { ensureSchemaAsync, _resetSchemaInitForTests } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { ownedWorkspaceId } from '../src/lib/active-workspace';
-import { hashToken, verifyAgentToken } from '../src/lib/agent-auth';
+
 import { NextRequest } from 'next/server';
 
 test('fresh install, cold restart and agent ownership', async (t) => {
   process.env.DATABASE_URL = 'file::memory:';
+  process.env.NEXT_PUBLIC_LEGACY_REPO_AGENT = 'true';
+  const { hashToken, verifyAgentToken } = await import('../src/lib/agent-auth');
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
   await Promise.all([ensureSchemaAsync(), ensureSchemaAsync()]);

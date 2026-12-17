@@ -54,58 +54,65 @@ export async function embedChunkIds(
   const result: EmbedResult = { embedded: 0, skipped: 0, failed: 0, errors: [] };
   if (chunkIds.length === 0) return result;
 
-  const getChunkSql = 'SELECT id, item_id, chunk_type, chunk_text FROM item_chunks WHERE id = ?';
-  const checkExistingSql = 'SELECT 1 AS hit FROM chunk_embeddings_meta WHERE chunk_id = ? AND model = ?';
   const upsertVecSql = `INSERT INTO chunk_vectors (chunk_id, embedding, dim) VALUES (?, ?, ?)
     ON CONFLICT(chunk_id) DO UPDATE SET embedding = excluded.embedding, dim = excluded.dim, created_at = datetime('now')`;
   const upsertMetaSql = `INSERT INTO chunk_embeddings_meta (chunk_id, model, dim, created_at)
     VALUES (?, ?, ?, datetime('now'))
     ON CONFLICT(chunk_id, model) DO UPDATE SET dim = excluded.dim, created_at = excluded.created_at`;
 
-  const pending: ChunkRow[] = [];
-  for (const id of chunkIds) {
-    const row = await db.prepare(getChunkSql).get<ChunkRow>(id);
-    if (!row) continue;
-    const model = MODEL_BY_CHUNK_TYPE[row.chunk_type] ?? TEXT_MODEL;
-    if (!force) {
-      const hit = await db.prepare(checkExistingSql).get(row.id, model);
-      if (hit) {
-        result.skipped++;
-        continue;
-      }
+  // Keep the text in memory for at most 50 chunks. The indexed join
+  // replaces a separate metadata lookup for every chunk.
+  const ids = [...new Set(chunkIds)];
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    const page = ids.slice(offset, offset + 50);
+    const rows = await db.prepare(
+      `SELECT c.id, c.item_id, c.chunk_type, substr(c.chunk_text,1,6000) AS chunk_text,
+              m.model AS existing
+       FROM item_chunks c LEFT JOIN chunk_embeddings_meta m ON m.chunk_id=c.id
+       WHERE c.id IN (${page.map(() => '?').join(',')})`,
+    ).all<ChunkRow & { existing: string | null }>(...page);
+    const found = new Map(rows.map(row => [row.id, row]));
+    const done = new Set(rows.filter(row => row.existing === (MODEL_BY_CHUNK_TYPE[row.chunk_type] ?? TEXT_MODEL))
+      .map(row => row.id));
+    const pending: ChunkRow[] = [];
+    for (const id of page) {
+      const row = found.get(id);
+      if (!row) continue;
+      if (!force && done.has(id)) result.skipped++;
+      else pending.push(row);
     }
-    pending.push(row);
-  }
+    for (let i = 0; i < pending.length; i += concurrency) {
+      const batch = pending.slice(i, i + concurrency);
+      const settled = await Promise.allSettled(
+        batch.map(async c => {
+          const model = MODEL_BY_CHUNK_TYPE[c.chunk_type] ?? TEXT_MODEL;
+          const vec = await embed(c.chunk_text, model);
+          return { chunk: c, model, vec };
+        }),
+      );
 
-  for (let i = 0; i < pending.length; i += concurrency) {
-    const batch = pending.slice(i, i + concurrency);
-    const settled = await Promise.allSettled(
-      batch.map(async c => {
-        const model = MODEL_BY_CHUNK_TYPE[c.chunk_type] ?? TEXT_MODEL;
-        const vec = await embed(c.chunk_text, model);
-        return { chunk: c, model, vec };
-      }),
-    );
-
-    for (const s of settled) {
-      if (s.status !== 'fulfilled') {
-        const message = `embed: ${s.reason?.message ?? s.reason}`;
-        console.error(`  embed FAIL: ${message}`);
-        if (result.errors.length < 10) result.errors.push(message);
-        result.failed++;
-        continue;
-      }
-      const { chunk, model, vec } = s.value;
-      try {
-        const blob = packVector(vec);
-        await db.prepare(upsertVecSql).run(chunk.id, blob, vec.length);
-        await db.prepare(upsertMetaSql).run(chunk.id, model, vec.length);
-        result.embedded++;
-      } catch (err: any) {
-        const message = `embed-store chunk ${chunk.id}: ${err.message}`;
-        console.error(`  embed-store FAIL ${message}`);
-        if (result.errors.length < 10) result.errors.push(message);
-        result.failed++;
+      for (const s of settled) {
+        if (s.status !== 'fulfilled') {
+          const message = `embed: ${s.reason?.message ?? s.reason}`;
+          console.error(`  embed FAIL: ${message}`);
+          if (result.errors.length < 10) result.errors.push(message);
+          result.failed++;
+          continue;
+        }
+        const { chunk, model, vec } = s.value;
+        try {
+          const blob = packVector(vec);
+          await db.raw.batch([
+            { sql: upsertVecSql, args: [chunk.id, blob, vec.length] },
+            { sql: upsertMetaSql, args: [chunk.id, model, vec.length] },
+          ], 'write');
+          result.embedded++;
+        } catch (err: any) {
+          const message = `embed-store chunk ${chunk.id}: ${err.message}`;
+          console.error(`  embed-store FAIL ${message}`);
+          if (result.errors.length < 10) result.errors.push(message);
+          result.failed++;
+        }
       }
     }
   }
@@ -118,6 +125,9 @@ export async function embedAllPending(
 ): Promise<EmbedResult> {
   await ensureInit();
   const db = getLibsqlDb();
+  if (!process.env.HF_TOKEN) {
+    return { embedded: 0, skipped: 0, failed: 0, errors: ['Embeddings disabled: HF_TOKEN is missing'] };
+  }
   const limit = opts.limit ?? 5000;
   const rows = await db
     .prepare(

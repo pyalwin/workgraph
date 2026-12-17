@@ -1,3 +1,6 @@
+import { withAuth } from '@workos-inc/authkit-nextjs';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
+import { briefingEnabled } from '@/lib/briefing/config';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { consumeFlowState, liveStateCount } from '@/lib/oauth/state';
@@ -59,6 +62,14 @@ export async function GET(req: Request) {
       `Try: open a fresh tab, go to /settings?tab=connectors&source=jira, click Connect, complete the flow once. ` +
       `Watch the dev server terminal for [oauth state] lines.`,
     );
+  }
+
+  const { user } = await withAuth();
+  if (!user || (await ownedWorkspaceId(user.id)) !== flow.workspaceId) {
+    return NextResponse.json({ error: 'Workspace unavailable' }, { status: 403 });
+  }
+  if (flow.source === 'google_briefing' && !briefingEnabled()) {
+    return NextResponse.json({ error: 'Briefing unavailable' }, { status: 503 });
   }
 
   // Resolve OAuth provider via the connector preset's oauth.provider field
@@ -177,6 +188,19 @@ export async function GET(req: Request) {
     ? new Date(Date.now() + tokens.expires_in * 1000).toISOString()
     : null;
 
+  if (providerName === 'google_briefing') {
+    if (!tokens.refresh_token || !provider.defaultScopes.every(scope => tokens.scope?.split(' ').includes(scope))) {
+      return errorPage('missing_access', 'Please reconnect with read access to both Gmail and Calendar.');
+    }
+    const { connectBriefing } = await import('@/lib/briefing/service');
+    try {
+      await connectBriefing(flow.workspaceId, user.id, tokens.access_token, tokens.refresh_token, expiresAt);
+    } catch {
+      return errorPage('briefing_unavailable', 'Could not connect this mailbox. Check your dashboard and try again.');
+    }
+    return NextResponse.redirect(new URL('/dashboard', req.url), 302);
+  }
+
   // Save the token under the provider name (not the connector source). For
   // shared providers like 'google', all three connectors (gmail/gdrive/gcal)
   // resolve their token via getOAuthTokenByProvider(workspaceId, 'google').
@@ -226,8 +250,8 @@ export async function GET(req: Request) {
   });
 
   // Bounce back to the settings page (or wherever the user came from).
-  const target = flow.returnTo || '/settings?tab=connectors';
-  return NextResponse.redirect(new URL(target, req.url).toString(), { status: 302 });
+  const target = new URL(flow.returnTo || '/settings?tab=connectors', req.url);
+  return NextResponse.redirect(target.origin === url.origin ? target : new URL('/settings', url), 302);
 }
 
 function errorPage(code: string, description: string): Response {

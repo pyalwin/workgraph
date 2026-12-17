@@ -14,6 +14,7 @@
  * - Polling: refetch every 5s while any section is in-flight.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 // OpenUI styles must be imported before our overrides for the Interactive renderer.
@@ -261,7 +262,7 @@ function SectionBlock({
       ? 'Section generation failed.'
       : null;
 
-  const regenButton = (
+  const regenButton = !legacyAgentEnabled ? null : (
     <button
       type="button"
       onClick={() => onRegen(section.sectionId)}
@@ -310,13 +311,13 @@ function SectionBlock({
               <p style={sectionStyles.draftingLabel}>
                 {section.status === 'queued' ? 'Queued — waiting for agent…' : 'Drafting this section…'}
               </p>
-              {section.jobId && (
+              {legacyAgentEnabled && section.jobId && (
                 <LiveJobStream jobId={section.jobId} onFinish={onStreamFinish} />
               )}
             </div>
           )}
 
-          {isFailed && (
+          {isFailed && legacyAgentEnabled && (
             <div style={sectionStyles.failedWrap}>
               <p style={sectionStyles.failedMsg}>{jobError}</p>
               <button
@@ -477,7 +478,7 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
     // setState-updater + recursion pattern that React 19 Strict Mode would
     // double-invoke, fanning timers out exponentially.
     const interval = setInterval(() => {
-      if (document.hidden || !isMountedRef.current) return;
+      if (!legacyAgentEnabled || document.hidden || !isMountedRef.current) return;
       const d = dataRef.current;
       if (!d) return; // initial fetch hasn't returned yet
       if (!isInFlight(d.sections, d.doc.status)) return; // nothing in flight; idle

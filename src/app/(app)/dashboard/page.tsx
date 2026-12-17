@@ -1,3 +1,4 @@
+import { Briefing } from './briefing';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import {
@@ -106,6 +107,7 @@ export default async function DashboardPage() {
   return (
     <div className="dash">
       <DashboardHero snapshot={snapshot} />
+      <Briefing />
       <TrackerSection workspaceId={workspaceId} />
       <ActivityFeed activity={activity} />
     </div>

@@ -17,7 +17,7 @@ function buildEventsUrl(calendarId: string, params: URLSearchParams): string {
 async function initialSync(
   ctx: DirectRunContext,
   calendarId: string,
-): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string }> {
+): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string; restart?: boolean }> {
   const params = new URLSearchParams();
   // Resolve user-configured window. Calendar also looks forward (upcoming
   // events) so we add a 30-day future buffer unless an explicit `until`
@@ -52,7 +52,7 @@ async function incrementalSync(
   ctx: DirectRunContext,
   calendarId: string,
   syncToken: string,
-): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string }> {
+): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string; restart?: boolean }> {
   const params = new URLSearchParams();
   // syncToken cannot be combined with timeMin/timeMax/orderBy — Google rejects.
   params.set('syncToken', syncToken);
@@ -69,7 +69,7 @@ async function incrementalSync(
       console.warn(
         `[gcal] syncToken expired (HTTP 410) — falling back to initial sync for calendar ${calendarId}`,
       );
-      return initialSync(ctx, calendarId);
+      return { ...await initialSync({ ...ctx, cursor: null, syncMarker: null }, calendarId), restart: true };
     }
     throw err;
   }

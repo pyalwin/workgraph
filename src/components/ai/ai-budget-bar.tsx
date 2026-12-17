@@ -234,8 +234,7 @@ export function AIBudgetBar() {
               borderRadius: 6,
             }}
           >
-            You&apos;ve hit the free-tier cap. Add an OpenRouter key below to keep going on your own
-            subscription, or install the Local Agent to use your Claude / Codex / Gemini CLIs.
+            Your workspace has reached its monthly AI budget.
           </div>
         )}
       </div>

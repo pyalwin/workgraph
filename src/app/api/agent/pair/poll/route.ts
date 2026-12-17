@@ -13,6 +13,7 @@
  * No auth required — the pairing_id is a sufficient opaque credential.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
@@ -28,6 +29,7 @@ interface PairingRow {
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  if (!legacyAgentEnabled) return NextResponse.json({ error: 'Local repository analysis is disabled' }, { status: 410 });
   let body: unknown;
   try {
     body = await req.json();

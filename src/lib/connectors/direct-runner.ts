@@ -61,7 +61,7 @@ export async function runDirectConnector(
     if (verbose) console.error(`[${connector.source}] ${msg}`);
   };
 
-  log(`begin since=${since ?? 'never'} limit=${limit} marker=${opts.configRow.sync_marker ?? 'none'}`);
+  log(`begin since=${since ?? 'never'} limit=${limit} incremental=${Boolean(opts.configRow.sync_marker)}`);
 
   // Resolve the OAuth token via the provider declared on the connector. The
   // configRow may pin a different provider (future-proofing) — prefer that if
@@ -86,6 +86,7 @@ export async function runDirectConnector(
   const errors: string[] = [];
 
   let cursor: string | null = null;
+  let seed = opts.configRow.sync_marker ?? null;
   let latestSyncMarker: string | null = opts.configRow.sync_marker ?? null;
 
   for (let page = 0; page < limit; page++) {
@@ -97,10 +98,10 @@ export async function runDirectConnector(
       options: opts.configRow.options ?? {},
       bucketLastSynced: {},
       accessToken,
-      syncMarker: opts.configRow.sync_marker ?? null,
+      syncMarker: seed,
     };
 
-    let pageResult: { items: unknown[]; cursor: string | null; syncMarker?: string };
+    let pageResult: Awaited<ReturnType<DirectAPIConnector['list']>>;
     try {
       pageResult = await connector.list(ctx);
     } catch (err: any) {
@@ -109,8 +110,12 @@ export async function runDirectConnector(
       errors.push(msg);
       break;
     }
-    log(`page ${page}: got ${pageResult.items.length} raw items cursor=${pageResult.cursor ?? 'null'}`);
+    log(`page ${page}: got ${pageResult.items.length} raw items more=${Boolean(pageResult.cursor)}`);
 
+    if (pageResult.restart) {
+      seed = null;
+      latestSyncMarker = null;
+    }
     if (pageResult.syncMarker) latestSyncMarker = pageResult.syncMarker;
 
     // Detail-fetch enrichment — sequential. Direct-API quotas (Gmail: ~250
@@ -150,8 +155,11 @@ export async function runDirectConnector(
       }
     }
 
-    if (!pageResult.cursor || pageResult.items.length === 0) break;
     cursor = pageResult.cursor;
+    if (!cursor) break;
+    if (page + 1 === limit) {
+      errors.push('Page limit reached before sync completed. Retry with a larger page limit.');
+    }
   }
 
   log(`done collected=${collected.length} links=${pendingLinks.length} errors=${errors.length}`);
@@ -163,7 +171,7 @@ export async function runDirectConnector(
       itemsUpdated: 0,
       itemsSkipped: collected.length,
       errors: ['dry-run: ingest skipped', ...errors],
-      nextSyncMarker: latestSyncMarker,
+      nextSyncMarker: errors.length ? null : latestSyncMarker,
     };
   }
 
@@ -174,7 +182,7 @@ export async function runDirectConnector(
       itemsUpdated: 0,
       itemsSkipped: 0,
       errors,
-      nextSyncMarker: latestSyncMarker,
+      nextSyncMarker: errors.length ? null : latestSyncMarker,
     };
   }
 
@@ -238,5 +246,5 @@ export async function runDirectConnector(
   }
 
   if (errors.length) result.errors.push(...errors);
-  return { ...result, nextSyncMarker: latestSyncMarker };
+  return { ...result, nextSyncMarker: result.errors.length ? null : latestSyncMarker };
 }

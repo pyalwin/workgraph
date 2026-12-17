@@ -1,3 +1,6 @@
+import { withAuth } from '@workos-inc/authkit-nextjs';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
+import { briefingEnabled } from '@/lib/briefing/config';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import {
@@ -24,10 +27,20 @@ export async function GET(req: Request) {
   const source = (url.searchParams.get('source') || '').toLowerCase();
   const workspaceId = url.searchParams.get('workspace');
   const slot = url.searchParams.get('slot') || source;
-  const returnTo = url.searchParams.get('return_to') || `/settings?tab=connectors&source=${encodeURIComponent(source)}`;
+  const requested = url.searchParams.get('return_to');
+  const returnTo = requested && requested.startsWith('/') && new URL(requested, url).origin === url.origin
+    ? requested : `/settings?tab=connectors&source=${encodeURIComponent(source)}`;
 
   if (!source || !workspaceId) {
     return NextResponse.json({ ok: false, error: 'source and workspace are required' }, { status: 400 });
+  }
+
+  const { user } = await withAuth();
+  if (!user || (await ownedWorkspaceId(user.id)) !== workspaceId) {
+    return NextResponse.json({ error: 'Workspace unavailable' }, { status: 403 });
+  }
+  if (source === 'google_briefing' && !briefingEnabled()) {
+    return NextResponse.json({ error: 'Briefing unavailable' }, { status: 503 });
   }
 
   // Resolve OAuth provider via the preset's oauth.provider field — for

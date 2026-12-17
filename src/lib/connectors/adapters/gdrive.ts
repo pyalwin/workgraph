@@ -24,8 +24,8 @@ function buildUrl(path: string, params: Record<string, string | undefined>): str
 
 async function initialList(
   ctx: DirectRunContext,
-  startPageToken: string,
-): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string }> {
+  startPageToken?: string,
+): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string; restart?: boolean }> {
   // Resolve user-configured window into a Drive `q` clause. Drive uses
   // RFC 3339 timestamps with quoted comparisons in the q parameter.
   const window = resolveSince(ctx.options, undefined, undefined, ctx.since);
@@ -46,14 +46,13 @@ async function initialList(
   const resp = await gapi(url, ctx.accessToken);
   const items = Array.isArray(resp?.files) ? resp.files : [];
   const cursor: string | null = resp?.nextPageToken ?? null;
-  // Always return startPageToken as syncMarker so the runner persists it
-  // even if the run halts mid-pagination.
+  // The runner retains the first page baseline until all pages succeed.
   return { items, cursor, syncMarker: startPageToken };
 }
 
 async function incrementalList(
   ctx: DirectRunContext,
-): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string }> {
+): Promise<{ items: unknown[]; cursor: string | null; syncMarker?: string; restart?: boolean }> {
   const pageToken = ctx.cursor ?? ctx.syncMarker!;
   const url = buildUrl('/changes', {
     pageToken,
@@ -73,7 +72,7 @@ async function incrementalList(
       // Restart paginating from scratch (drop ctx.cursor implicitly by
       // re-entering initial branch with no cursor).
       const fallbackCtx: DirectRunContext = { ...ctx, syncMarker: null, cursor: null };
-      return initialList(fallbackCtx, startPageToken);
+      return { ...await initialList(fallbackCtx, startPageToken), restart: true };
     }
     throw e;
   }
@@ -108,6 +107,7 @@ export const gdriveConnector: DirectAPIConnector = {
 
   list: async (ctx) => {
     if (!ctx.syncMarker) {
+      if (ctx.cursor) return initialList(ctx);
       // Initial sync — fetch startPageToken first so we can persist it.
       const startResp = await gapi(
         buildUrl('/changes/startPageToken', {}),

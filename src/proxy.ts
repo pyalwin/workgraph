@@ -46,6 +46,6 @@ export const config = {
     // deliberately NOT in the exclusion list. Same applies to
     // .../sections/:id/regen — anchored exclusions let browser-auth
     // subroutes still run through authkit.
-    '/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|manifest.webmanifest|robots.txt|sitemap.xml|api/agent/(?:heartbeat|jobs|pair/(?:start|poll))|api/inngest|api/mcp|api/almanac/docs/[^/]+/outline$|api/almanac/docs/[^/]+/sections/[^/]+$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|manifest.webmanifest|robots.txt|sitemap.xml|api/agent/(?:heartbeat|jobs|pair/(?:start|poll))|api/google/push$|api/inngest|api/mcp|api/almanac/docs/[^/]+/outline$|api/almanac/docs/[^/]+/sections/[^/]+$).*)',
   ],
 };

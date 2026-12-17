@@ -106,7 +106,6 @@ export function SettingsAdvancedSection() {
   const [enriching, setEnriching] = useState(false);
   const [enrichAudit, setEnrichAudit] = useState<{ totalGmail: number; enriched: number; chunked: number; embedded: number; entityMentions: number; topicTags: number; gmailCategoryTags: number; withSummary: number; gmailLinks: number } | null>(null);
   const [enrichResult, setEnrichResult] = useState<{ ok: boolean; enrich?: { scanned: number; enriched: number; skipped: number }; chunk?: { items: number; chunks: number } | null; embed?: { embedded?: number; failed?: number } | null; crossref?: { items: number; links: number } | null; pipeline?: { itemsMatched: number; scanned: number; synced: number } | null; error?: string } | null>(null);
-  const [enrichForce, setEnrichForce] = useState(false);
   // Phase 4: each user owns exactly one workspace. Hide the "Add Workspace"
   // form once the user has one.
   const [hasWorkspace, setHasWorkspace] = useState(false);
@@ -725,75 +724,13 @@ export function SettingsAdvancedSection() {
               </div>
             )}
 
-            {/* Gmail enrichment — single action. Runs LLM classification +
-                entity extraction, reruns cross-references, materializes
-                pipeline graph edges. Replaces the older "Rebuild pipeline
-                edges" button (this does that and more). */}
-            <div className="flex items-center justify-between mb-4 pt-4 border-t border-black/[0.07]">
-              <div>
-                <div className="text-[0.87rem] font-medium text-black tracking-tight">Enrich Gmail &amp; rebuild graph</div>
-                <div className="text-[0.78rem] text-[#999] mt-[2px]">
-                  LLM-classify threads (category, topics, body entities, summary), normalize authors, rerun cross-references, and materialize pipeline edges.
-                </div>
-                <label className="flex items-center gap-2 mt-2 text-[0.72rem] text-[#777] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enrichForce}
-                    onChange={(e) => setEnrichForce(e.target.checked)}
-                    className="w-[13px] h-[13px] accent-black cursor-pointer"
-                  />
-                  Re-classify items that were already enriched
-                </label>
-              </div>
-              <button
-                onClick={() => handleGmailEnrich({ force: enrichForce })}
-                disabled={enriching}
-                className="bg-black text-white rounded-lg px-5 py-[7px] text-[0.82rem] font-medium border-none cursor-pointer hover:bg-[#333] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                {enriching ? 'Running...' : 'Run'}
-              </button>
-            </div>
-
-            {enrichResult && (
-              <div className={
-                'rounded-lg px-4 py-3 mb-4 text-[0.78rem] ' +
-                (enrichResult.ok
-                  ? 'bg-[rgba(26,135,84,0.06)] text-[#1a8754]'
-                  : 'bg-[rgba(197,48,48,0.06)] text-[#c53030]')
-              }>
-                {enrichResult.ok ? (
-                  <div>
-                    <div className="font-medium">Gmail enrichment complete</div>
-                    {enrichResult.enrich && (
-                      <div className="text-[0.72rem] opacity-80 mt-1">
-                        Enriched <span className="font-semibold tabular-nums">{enrichResult.enrich.enriched}</span> of <span className="font-semibold tabular-nums">{enrichResult.enrich.scanned}</span> Gmail threads
-                        {enrichResult.enrich.skipped > 0 && <> · {enrichResult.enrich.skipped} skipped</>}
-                      </div>
-                    )}
-                    {(enrichResult.chunk || enrichResult.embed) && (
-                      <div className="text-[0.72rem] opacity-80 mt-1">
-                        Chunks: <span className="font-semibold tabular-nums">{enrichResult.chunk?.chunks ?? 0}</span> generated
-                        {' · '}
-                        Embeddings: <span className="font-semibold tabular-nums">{enrichResult.embed?.embedded ?? 0}</span> created
-                      </div>
-                    )}
-                    {enrichResult.crossref && (
-                      <div className="text-[0.72rem] opacity-80 mt-1">
-                        Cross-references: scanned <span className="font-semibold tabular-nums">{enrichResult.crossref.items}</span> items · created <span className="font-semibold tabular-nums">{enrichResult.crossref.links}</span> links
-                      </div>
-                    )}
-                    {enrichResult.pipeline && (
-                      <div className="text-[0.72rem] opacity-80 mt-1">
-                        Pipeline graph: re-matched <span className="font-semibold tabular-nums">{enrichResult.pipeline.itemsMatched}</span> · synced <span className="font-semibold tabular-nums">{enrichResult.pipeline.synced}</span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div>
-                    <div className="font-medium">Enrichment failed</div>
-                    <div className="text-[0.72rem] opacity-80">{enrichResult.error}</div>
-                  </div>
-                )}
+            {enrichAudit && (
+              <div className="space-y-2">
+                <button type="button" className="btn btn-primary" disabled={enriching}
+                  onClick={() => handleGmailEnrich()}>
+                  Classify up to 10 unclassified threads via paid API
+                </button>
+                {enrichResult && <p>{enrichResult.ok ? 'Classification scheduled.' : enrichResult.error}</p>}
               </div>
             )}
 

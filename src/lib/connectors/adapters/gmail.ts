@@ -251,7 +251,7 @@ export const gmailConnector: DirectAPIConnector = {
             `[gmail] stale syncMarker (${syncMarker}); falling back to full sync.`,
           );
           // Fall through to initial path below by clearing the marker.
-          return await runInitialSync({ ...ctx, syncMarker: null }, env);
+          return { ...await runInitialSync({ ...ctx, syncMarker: null, cursor: null }, env), restart: true };
         }
         throw err;
       }
@@ -270,12 +270,9 @@ export const gmailConnector: DirectAPIConnector = {
     try {
       return await gapi(url, ctx.accessToken);
     } catch (err) {
-      // Surface the error message but return the stub so toItem can skip it
-      // (no messages → null) rather than aborting the whole page.
-      console.warn(
-        `[gmail] detail fetch failed for thread ${stub.id}: ${(err as Error).message}`,
-      );
-      return raw;
+      // A deleted thread can disappear between list and get.
+      if ((err as GapiError)?.status === 404) return raw;
+      throw err;
     }
   },
 
@@ -393,26 +390,18 @@ async function runInitialSync(
     q = parts.join(' ') || 'newer_than:90d';
   }
 
+  // Capture a single baseline before reading any pages. Changes that
+  // arrive during the import will be replayed by the next history sync.
+  let syncMarker: string | undefined;
+  if (!cursor) {
+    const profile = await gapi('https://gmail.googleapis.com/gmail/v1/users/me/profile', accessToken);
+    if (profile?.historyId) syncMarker = String(profile.historyId);
+  }
   const url = buildThreadsListUrl(q, limit, cursor);
   const res = await gapi(url, accessToken);
 
   const threads: any[] = Array.isArray(res.threads) ? res.threads : [];
   const nextCursor: string | null = res.nextPageToken ?? null;
-
-  // Capture the current profile.historyId on the first page so the next
-  // run can switch to incremental. Cumulative-max across pages is safe;
-  // the runner persists the latest emitted value.
-  let syncMarker: string | undefined;
-  try {
-    const profile = await gapi(
-      'https://gmail.googleapis.com/gmail/v1/users/me/profile',
-      accessToken,
-    );
-    if (profile?.historyId) syncMarker = String(profile.historyId);
-  } catch (err) {
-    // Non-fatal — without a marker the next run just does another full sync.
-    console.warn(`[gmail] profile fetch failed: ${(err as Error).message}`);
-  }
 
   const out: { items: unknown[]; cursor: string | null; syncMarker?: string } = {
     items: threads,

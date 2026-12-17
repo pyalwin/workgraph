@@ -17,6 +17,29 @@ let _initPromise: Promise<void> | null = null;
 
 const DDL = `
   CREATE TABLE IF NOT EXISTS workgraph_migrations (version TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS google_briefings (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspace_config(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    generation TEXT NOT NULL UNIQUE,
+    mailbox_hash TEXT NOT NULL UNIQUE,
+    refresh_enc TEXT NOT NULL,
+    access_enc TEXT NOT NULL,
+    access_expiry INTEGER NOT NULL,
+    channel TEXT UNIQUE,
+    resource TEXT,
+    channel_secret TEXT,
+    calendar_expiry INTEGER,
+    renew_at INTEGER NOT NULL DEFAULT 0,
+    digest TEXT,
+    content TEXT,
+    checked_at INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending'
+  );
+  CREATE INDEX IF NOT EXISTS idx_briefing_renew ON google_briefings(renew_at);
+  CREATE TABLE IF NOT EXISTS briefing_budget (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspace_config(id) ON DELETE CASCADE, day TEXT NOT NULL, calls INTEGER NOT NULL
+  );
+
   -- Core entities
   CREATE TABLE IF NOT EXISTS goals (
     id TEXT PRIMARY KEY,
@@ -248,6 +271,10 @@ const DDL = `
   CREATE INDEX IF NOT EXISTS idx_connector_configs_workspace ON workspace_connector_configs(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_versions_item ON work_item_versions(item_id);
   CREATE INDEX IF NOT EXISTS idx_versions_changed ON work_item_versions(changed_at);
+
+  CREATE TABLE IF NOT EXISTS empty_chunk_items (
+    item_id TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE
+  );
 
   CREATE TABLE IF NOT EXISTS item_chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -946,7 +973,7 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '001-idle';
+    const version = '002-briefing';
     try {
       const applied = await db.prepare('SELECT version FROM workgraph_migrations WHERE version = ?').get(version);
       if (applied) return;
@@ -959,6 +986,10 @@ export async function ensureSchemaAsync(): Promise<void> {
     // no-ops ("no such table") and the DDL creates the schema cleanly.
     await runAdditiveMigrations(db);
     await db.exec(DDL);
+    // Use execute directly because the DDL splitter cannot parse a trigger body.
+    await db.raw.execute(`CREATE TRIGGER IF NOT EXISTS reset_empty_chunk_item
+      AFTER UPDATE OF title, body, source, source_id, item_type, metadata, author, url, created_at ON work_items
+      BEGIN DELETE FROM empty_chunk_items WHERE item_id=NEW.id; END`);
     const complete = await backfillProjectConnectors(db);
     await backfillWorkspaceScopedTables(db);
     if (!complete) return;

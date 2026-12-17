@@ -17,6 +17,7 @@
  *   6. Mark pairing as 'confirmed'.
  */
 
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { v4 as uuid } from 'uuid';
@@ -34,6 +35,7 @@ interface PairingRow {
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
+  if (!legacyAgentEnabled) return NextResponse.json({ error: 'Local repository analysis is disabled' }, { status: 410 });
   const { user } = await withAuth();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 

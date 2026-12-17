@@ -1,48 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
-import {
-  ALL_TASKS,
-  clearTaskBackend,
-  listTaskBackends,
-  setTaskBackend,
-} from '@/lib/ai/task-backend-store';
-import { listAvailableBackends } from '@/lib/ai/cli-backends';
-import { getActiveWorkspaceId } from '@/lib/active-workspace';
-import type { AITask } from '@/lib/ai';
-import type { BackendId } from '@/lib/ai/cli-backends';
+import { ALL_TASKS } from '@/lib/ai/task-backend-store';
 
-export const dynamic = 'force-dynamic';
-
-export async function GET() {
-  const stored = await listTaskBackends();
-  // Pass workspace context so the Local Agent option reflects paired-agent
-  // heartbeat. Without this, the option always reports "no agent paired"
-  // even when one is alive.
-  const workspaceId = await getActiveWorkspaceId().catch(() => undefined);
-  const backends = await listAvailableBackends(workspaceId);
-  const map = new Map(stored.map((r) => [r.task, r.backend_id]));
-  const tasks = ALL_TASKS.map((t) => ({
-    task: t,
-    backend_id: map.get(t) ?? 'sdk',
-    is_default: !map.has(t),
-  }));
-  return NextResponse.json({ tasks, backends });
+export function GET() {
+  return Response.json({
+    tasks: ALL_TASKS.map(task => ({ task, backend_id: 'sdk', is_default: true })),
+    backends: [{ id: 'sdk', label: 'Hosted API', available: true }],
+  });
 }
-
-export async function POST(req: NextRequest) {
-  const body = (await req.json().catch(() => null)) as
-    | { task?: AITask; backend?: BackendId | 'default' }
-    | null;
-  if (!body?.task || !body.backend) {
-    return NextResponse.json({ error: 'task and backend required' }, { status: 400 });
-  }
-  try {
-    if (body.backend === 'default') {
-      await clearTaskBackend(body.task);
-    } else {
-      await setTaskBackend(body.task, body.backend);
-    }
-    return NextResponse.json({ ok: true });
-  } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
-  }
+export function POST() {
+  return Response.json({ error: 'Local AI routing has been retired' }, { status: 410 });
 }

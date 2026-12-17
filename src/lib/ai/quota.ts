@@ -45,7 +45,7 @@ export class QuotaExceededError extends Error {
       reason === 'cost'
         ? `Free-tier monthly budget reached ($${(used / 1_000_000).toFixed(2)} of $${(limit / 1_000_000).toFixed(2)}).`
         : `Free-tier monthly call limit reached (${used} of ${limit} calls).`;
-    super(`${human} Add an OpenRouter key or install the WorkGraph Agent to keep going.`);
+    super(`${human} Check your monthly AI budget in Settings.`);
     this.name = 'QuotaExceededError';
     this.task = task;
     this.reason = reason;
@@ -63,8 +63,8 @@ function readLimitFromEnv(envName: string, fallback: number): number | null {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export async function getQuota(workspaceId: string): Promise<QuotaInfo> {
-  const activeProvider = getActiveProviderId();
+export async function getQuota(workspaceId: string, provider?: 'gateway' | 'openrouter'): Promise<QuotaInfo> {
+  const activeProvider = provider ?? getActiveProviderId();
   const usage = await getMonthlyUsage(workspaceId);
 
   const costLimit = readLimitFromEnv('WORKGRAPH_FREE_LIMIT_USD_MICROS', DEFAULT_COST_LIMIT_USD_MICROS);
@@ -86,8 +86,8 @@ export async function getQuota(workspaceId: string): Promise<QuotaInfo> {
   };
 }
 
-export async function precheckQuota(workspaceId: string, task: AITask): Promise<QuotaInfo> {
-  const q = await getQuota(workspaceId);
+export async function precheckQuota(workspaceId: string, task: AITask, provider?: 'gateway' | 'openrouter'): Promise<QuotaInfo> {
+  const q = await getQuota(workspaceId, provider);
   if (!q.enforced) return q;
 
   if (q.costLimitUsdMicros !== null && q.costUsedUsdMicros >= q.costLimitUsdMicros) {

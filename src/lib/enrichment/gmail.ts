@@ -225,6 +225,7 @@ function sanitizeTopic(s: string): string | null {
 }
 
 export async function classifyGmailThread(input: {
+  workspaceId?: string;
   title: string;
   body: string | null;
   participants: string[];
@@ -239,6 +240,7 @@ export async function classifyGmailThread(input: {
   try {
     const { text } = await runPrompt({
       task: 'extract',
+      workspaceId: input.workspaceId,
       system: CLASSIFICATION_SYSTEM_PROMPT,
       prompt,
       maxOutputTokens: 200,
@@ -368,6 +370,7 @@ export async function enrichGmailItem(
 
   // 3 + 4. LLM classification → category + topics + summary
   const classification = await classifyGmailThread({
+    workspaceId,
     title: item.title,
     body: item.body,
     participants: Array.from(allEmails),
