@@ -178,6 +178,7 @@ export async function searchChunks(
 ): Promise<ChunkSearchHit[]> {
   await ensureInit();
   const db = getLibsqlDb();
+  if (!Number.isInteger(k) || k < 1 || k > 100) throw new Error('Search limit must be between 1 and 100');
   const qvec = await embed(query, TEXT_MODEL);
   const sourceFilter = opts.source?.trim() || null;
   const wsFilter = opts.workspaceId
@@ -226,16 +227,17 @@ export async function searchChunks(
       chunk_text: r.chunk_text,
       distance: r.distance,
     }));
-  } catch {
-    // Fallback: load all vectors and cosine-rank in process. Bounded by
-    // chunk_vectors row count; fine for dev installs (<10k items).
+  } catch (error) {
+    // Only old local SQLite builds may use the small development fallback.
+    // Never amplify a timeout or provider failure into a second full scan.
+    if (!allowLocalRanking(error)) throw error;
     const rows = await db
       .prepare(
         `SELECT cv.chunk_id, cv.embedding, ic.item_id, ic.chunk_type, ic.chunk_text
          FROM chunk_vectors cv
          JOIN item_chunks ic ON ic.id = cv.chunk_id
          JOIN work_items wi ON wi.id = ic.item_id
-         ${where}`,
+         ${where} LIMIT 1001`,
       )
       .all<{
         chunk_id: number | bigint;
@@ -244,6 +246,7 @@ export async function searchChunks(
         chunk_type: string;
         chunk_text: string;
       }>(...filterArgs);
+    if (rows.length > 1000) throw new Error('Native vector support required above 1,000 chunks');
     const q = new Float32Array(qvec);
     const scored = rows.map((r) => ({
       chunk_id: Number(r.chunk_id),
@@ -274,4 +277,10 @@ export async function similarity(chunkIdA: number, chunkIdB: number): Promise<nu
   const va = unpackVector(a.embedding);
   const vb = unpackVector(b.embedding);
   return 1 - cosineDistance(va, vb);
+}
+
+export function allowLocalRanking(error: unknown) {
+  return process.env.NODE_ENV !== 'production' && !process.env.VERCEL &&
+    (!process.env.DATABASE_URL || process.env.DATABASE_URL.trim().startsWith('file:')) &&
+    /no such function: vector(?:_distance_cos)?\b/i.test(String(error));
 }

@@ -24,8 +24,7 @@ export default function PrivacyPage() {
         WorkGraph is open source. You may be using it as a self-hosted instance
         (where you run the software on your own infrastructure) or as a managed
         cloud instance operated by the maintainer. <strong>This policy applies to the cloud
-        instance.</strong> Self-hosters: your data stays on your infrastructure and
-        this policy is informational only.
+        instance.</strong> Self-hosted installations use the storage and external services configured by their operators.
       </p>
 
       <h2>2. Information we receive</h2>
@@ -63,13 +62,11 @@ export default function PrivacyPage() {
       <ul>
         <li><strong>WorkOS</strong> — authentication only (sign-in, session management). Receives
           your email and user id.</li>
-        <li><strong>Turso</strong> — managed database for your tenant&apos;s SQLite/libSQL
-          file. Encrypted at rest by the provider.</li>
-        <li><strong>OpenRouter / Anthropic / Google / OpenAI</strong> — AI model providers. When
-          you trigger a summarization, classification, or chat action, the
+        <li><strong>Turso</strong> — managed libSQL storage for hosted workspace data.</li>
+        <li><strong>OpenRouter / Anthropic / Google / OpenAI</strong> — AI model providers. When a connected workflow or a user action requests summarization, classification or chat, the
           relevant content is sent to the configured model provider for inference.
-          You can choose your provider via configuration; self-host instances may
-          use any compatible provider or none.</li>
+          When Google briefings are enabled, we send selected email snippets and meeting details through Vercel AI Gateway to Google for processing.</li>
+        <li><strong>Hugging Face</strong> processes text excerpts and search queries when hosted embeddings are enabled.</li>
         <li><strong>Inngest</strong> — background job runner for syncs and long-running tasks.
           Job payloads may include item ids and summaries; not full bodies.</li>
         <li><strong>Vercel</strong> — application hosting (cloud instance only).</li>
@@ -81,10 +78,9 @@ export default function PrivacyPage() {
 
       <h2>5. Where your data lives</h2>
       <p>
-        Your indexed work data is stored in a per-tenant database isolated from
-        other accounts. OAuth tokens are encrypted at rest with a key managed by
+        Hosted workspaces can share a database. WorkGraph uses workspace identifiers and account permissions to control access. OAuth tokens are encrypted at rest with a key managed by
         the application. Embeddings are stored alongside the items they describe.
-        Self-host instances store everything locally in a SQLite file.
+        Self-hosted installations can use a local SQLite file or a configured remote database.
       </p>
 
       <h2>6. Retention</h2>

@@ -1,3 +1,4 @@
+import { searchItems } from '@/lib/embeddings/search-items';
 import { queueIndex } from '@/lib/events/index-items';
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -291,27 +292,13 @@ export function buildChatTools(workspaceId: string) {
     execute: async ({ query, k }) => {
       await initSchema();
       const hits = await searchChunks(query, k ?? 8, { workspaceId });
-      const db = getDb();
-      const filter = await buildWorkspaceItemFilter(workspaceId, '');
-      const itemSql = `SELECT id, title, source, source_id, item_type, status, url, created_at
-                       FROM work_items WHERE id = ? AND ${filter.sql}`;
-      const best = new Map<string, typeof hits[0]>();
-      for (const h of hits) {
-        const prev = best.get(h.item_id);
-        if (!prev || h.distance < prev.distance) best.set(h.item_id, h);
-      }
-      const results: Array<Record<string, unknown>> = [];
-      for (const [itemId, hit] of best) {
-        const item = await db
-          .prepare(itemSql)
-          .get<Record<string, unknown>>(itemId, ...filter.params);
-        if (!item) continue;
-        results.push({
-          ...item,
-          excerpt: hit.chunk_text.length > 280 ? hit.chunk_text.slice(0, 280) + '…' : hit.chunk_text,
-          distance: Number(hit.distance.toFixed(4)),
-        });
-      }
+      const rows = await searchItems(workspaceId, hits);
+      const results = rows.map(({item,hit}) => ({
+        id: item.id, title: item.title, source: item.source, source_id: item.source_id,
+        item_type: item.item_type, status: item.status, url: item.url, created_at: item.created_at,
+        excerpt: hit.chunk_text.length > 280 ? hit.chunk_text.slice(0, 280) + '…' : hit.chunk_text,
+        distance: Number(hit.distance.toFixed(4)),
+      }));
       return { count: results.length, results };
     },
   }),

@@ -182,14 +182,13 @@ export default async function LandingPage() {
           </article>
 
           <article className="landing-card landing-card-stack">
-            <span className="landing-card-tag">Local</span>
-            <h3>SQLite + sqlite-vec.</h3>
+            <span className="landing-card-tag">Storage</span>
+            <h3>SQLite and libSQL.</h3>
             <p>
-              Your database is one file. Pick it up and move it. No analytics, no
-              telemetry. Outbound traffic goes only to your connected sources and
-              the AI provider you configure. Encrypted OAuth tokens at rest.
+              Self-host with a local SQLite file or connect to managed libSQL storage.
+              WorkGraph encrypts OAuth tokens before storing them.
             </p>
-            <code className="landing-card-code">./data/workgraph.db</code>
+            <code className="landing-card-code">DATABASE_URL</code>
           </article>
 
           <article className="landing-card landing-card-stack">
@@ -197,8 +196,8 @@ export default async function LandingPage() {
             <h3>Bring your own model.</h3>
             <p>
               Vercel AI SDK under the hood. Plug in any model you already pay for —
-              Anthropic, OpenAI, Google, and more. Embeddings run on open-source
-              models, no extra key needed.
+              Anthropic, OpenAI, Google, and more. Hosted semantic search uses
+              a configured Hugging Face token.
             </p>
             <ul className="landing-card-pills">
               <li>Anthropic</li>
