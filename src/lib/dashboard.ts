@@ -63,6 +63,8 @@ interface OpenAnomaly {
 // Only called with the authenticated user's resolved workspace. Read a consistent
 // snapshot in one libSQL request, including aliases for pre-onboarding accounts.
 export async function dashboardSnapshot(workspaceId: string, user: AuthIdentity) {
+  // SQLite CROSS JOIN fixes loop order. Start with this workspace for action
+  // counts and each goal's tags for progress, avoiding global scans.
   const [items, decisions, sync, actions, anomalies, recent, assigned, personal, goals, alerts] =
     await getLibsqlDb().raw.batch([
     {sql: `SELECT COUNT(*) AS c FROM work_items wi WHERE wi.workspace_id = ?`, args: [workspaceId]},
@@ -72,15 +74,15 @@ export async function dashboardSnapshot(workspaceId: string, user: AuthIdentity)
     {sql: `SELECT MAX(last_sync_completed_at) AS at
          FROM workspace_connector_configs
          WHERE workspace_id = ? AND last_sync_status = 'success'`, args: [workspaceId]},
-    {sql: `SELECT COUNT(*) AS c FROM action_items ai
-         JOIN work_items wi ON wi.id = ai.source_item_id
+    {sql: `SELECT COUNT(*) AS c FROM work_items wi
+         CROSS JOIN action_items ai ON wi.id = ai.source_item_id
          WHERE ai.state = 'open' AND wi.workspace_id = ?`, args: [workspaceId]},
     {sql: `SELECT COUNT(*) AS c FROM anomalies
          WHERE workspace_id = ? AND resolved_at IS NULL AND dismissed_by_user = 0`, args: [workspaceId]},
     {sql: `SELECT wi.id, wi.source_id, wi.title, wi.source, wi.status, wi.url, wi.updated_at
          FROM work_items wi
          WHERE wi.workspace_id = ?
-         ORDER BY COALESCE(wi.updated_at, wi.created_at) DESC
+         ORDER BY COALESCE(wi.updated_at, wi.created_at) DESC, wi.id
          LIMIT 10`, args: [workspaceId]},
     {sql: `SELECT wi.id, wi.source_id, wi.title, wi.status, wi.url,
               (SELECT ai_priority FROM action_items
@@ -91,7 +93,7 @@ export async function dashboardSnapshot(workspaceId: string, user: AuthIdentity)
          AND wi.status IN ('active','open')
          AND CASE WHEN json_valid(wi.metadata) THEN json_extract(wi.metadata, '$.is_mine') END = 1
          AND wi.workspace_id = ?
-       ORDER BY COALESCE(wi.updated_at, wi.created_at) DESC
+       ORDER BY COALESCE(wi.updated_at, wi.created_at) DESC, wi.id
        LIMIT 50`, args: [workspaceId]},
     {sql: `SELECT ai.id, ai.text, ai.ai_priority, ai.user_priority, ai.due_at,
                 ai.source_item_id, wi.title AS source_title
@@ -100,17 +102,17 @@ export async function dashboardSnapshot(workspaceId: string, user: AuthIdentity)
          WHERE ai.state = 'open'
            AND LOWER(COALESCE(ai.assignee, '')) IN (SELECT LOWER(TRIM(alias)) FROM workspace_user_aliases
              WHERE workspace_id = ? AND auth_user_id = ?
-             UNION SELECT value FROM json_each(?))
+             UNION ALL SELECT value FROM json_each(?))
            AND wi.workspace_id = ?
          ORDER BY COALESCE(ai.user_priority, ai.ai_priority, 'p9') ASC,
                   ai.due_at ASC NULLS LAST
          LIMIT 20`, args: [workspaceId, user.id, JSON.stringify(authAliases(user)), workspaceId]},
     {sql: `SELECT g.id, g.name, g.target_metric, g.target_value, g.target_at,
               g.ai_confidence, g.derived_from,
-              (SELECT COUNT(*) FROM item_tags it JOIN work_items wi ON wi.id = it.item_id
+              (SELECT COUNT(*) FROM item_tags it CROSS JOIN work_items wi ON wi.id = it.item_id
                  WHERE it.tag_id = g.id AND wi.status IN ('done','closed','resolved')
                    AND wi.workspace_id = ?) AS done_count,
-              (SELECT COUNT(*) FROM item_tags it JOIN work_items wi ON wi.id = it.item_id
+              (SELECT COUNT(*) FROM item_tags it CROSS JOIN work_items wi ON wi.id = it.item_id
                  WHERE it.tag_id = g.id AND wi.workspace_id = ?) AS total_count
        FROM goals g
        WHERE g.workspace_id = ?

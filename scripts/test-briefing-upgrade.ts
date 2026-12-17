@@ -10,6 +10,8 @@ test('upgrade preserves only verified check times and leaves cold starts read-on
   await db.exec(`
     CREATE TABLE workgraph_migrations(version TEXT PRIMARY KEY);
     INSERT INTO workgraph_migrations VALUES ('003-item-ownership');
+    CREATE TABLE work_items(id TEXT, workspace_id TEXT, updated_at TEXT, created_at TEXT, source TEXT, status TEXT, metadata TEXT);
+    CREATE TABLE action_items(source_item_id TEXT, ai_priority TEXT, state TEXT, assignee TEXT);
     CREATE TABLE google_briefings(status TEXT, checked_at INTEGER);
     INSERT INTO google_briefings VALUES ('ready',10),('budget',11),('error',12),('pending',NULL);
   `);

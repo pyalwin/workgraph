@@ -40,6 +40,20 @@ test('dashboard reads one workspace in one read-only batch without alias writes'
   assert.ok(batch.mock.calls.every(call=>call.arguments[1]==='read'));
   assert.equal(execute.mock.callCount(),0);
   assert.deepEqual(await db.prepare('SELECT total_changes() n').get(),before);
+  // A status-only lookup here used to scan every open action per Jira row.
+  const plans = await Promise.all(batch.mock.calls[0].arguments[0].map(async statement => {
+    if (typeof statement === 'string' || Array.isArray(statement)) throw new Error('Expected bound dashboard query');
+    const response = await db.raw.execute({...statement, sql: 'EXPLAIN QUERY PLAN '+statement.sql});
+    return response.rows.map(row=>row.detail).join(' ');
+  }));
+  const activity = plans.find(plan => plan.includes('idx_dashboard_activity') && !plan.includes('COVERING'));
+  assert.ok(activity);
+  assert.doesNotMatch(activity, /TEMP B-TREE/);
+  const jira = plans.find(plan => plan.includes('idx_dashboard_jira'));
+  assert.ok(jira);
+  assert.match(jira, /idx_dashboard_priority/);
+  assert.doesNotMatch(jira, /TEMP B-TREE/);
+  assert.ok(plans.some(plan=>plan.includes('idx_dashboard_assignee')));
   await db.exec('DELETE FROM workspace_user_aliases');
   assert.equal((await dashboardSnapshot(id,user)).tracker.myActions.length,1);
 });

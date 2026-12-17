@@ -980,14 +980,14 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '004-briefing-recovery';
-    let previous = false;
+    const version = '005-dashboard-indexes';
+    let previous: string | undefined;
     try {
       const applied = await db.prepare(
-        "SELECT version FROM workgraph_migrations WHERE version IN (?, '003-item-ownership') ORDER BY version DESC LIMIT 1",
+        "SELECT version FROM workgraph_migrations WHERE version IN (?, '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
       ).get<{version: string}>(version);
       if (applied?.version === version) return;
-      previous = applied?.version === '003-item-ownership';
+      previous = applied?.version;
     } catch (error) {
       if (!/no such table: (main\.)?workgraph_migrations/i.test(String(error))) throw error;
     }
@@ -1006,18 +1006,34 @@ export async function ensureSchemaAsync(): Promise<void> {
       complete = await backfillProjectConnectors(db);
       await backfillWorkspaceScopedTables(db);
     }
-    // Upgrade existing connections without repeating unrelated table migrations.
-    const columns = await db.prepare('PRAGMA table_info(google_briefings)').all<{name:string}>();
-    for (const name of ['last_success_at', 'manual_at']) {
-      if (columns.some(c => c.name === name)) continue;
-      try {
-        await db.raw.execute(`ALTER TABLE google_briefings ADD COLUMN ${name} INTEGER`);
-      } catch (error) {
-        if (!/duplicate column/i.test(String(error))) throw error;
+    if (previous !== '004-briefing-recovery') {
+      // Upgrade existing connections without repeating unrelated table migrations.
+      const columns = await db.prepare('PRAGMA table_info(google_briefings)').all<{name:string}>();
+      for (const name of ['last_success_at', 'manual_at']) {
+        if (columns.some(c => c.name === name)) continue;
+        try {
+          await db.raw.execute(`ALTER TABLE google_briefings ADD COLUMN ${name} INTEGER`);
+        } catch (error) {
+          if (!/duplicate column/i.test(String(error))) throw error;
+        }
       }
+      // Older versions also set checked_at on failure. Only ready rows are reliable.
+      await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
     }
-    // Older versions also set checked_at on failure. Only ready rows are reliable.
-    await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
+    // Follow the dashboard's ordering and filter expressions exactly. Keep
+    // sparse indexes limited to rows that participate in active tracking.
+    await db.raw.batch([
+      `CREATE INDEX IF NOT EXISTS idx_dashboard_activity
+       ON work_items(workspace_id, COALESCE(updated_at, created_at) DESC, id)`,
+      `CREATE INDEX IF NOT EXISTS idx_dashboard_jira
+       ON work_items(workspace_id, COALESCE(updated_at, created_at) DESC, id)
+       WHERE source='jira' AND status IN ('active','open')
+         AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.is_mine') END = 1`,
+      `CREATE INDEX IF NOT EXISTS idx_dashboard_priority
+       ON action_items(source_item_id, ai_priority) WHERE state='open'`,
+      `CREATE INDEX IF NOT EXISTS idx_dashboard_assignee
+       ON action_items(state, LOWER(COALESCE(assignee,'')), source_item_id) WHERE state='open'`,
+    ], 'write');
     if (!complete) return;
     await db.prepare('INSERT OR IGNORE INTO workgraph_migrations (version) VALUES (?)').run(version);
   })();

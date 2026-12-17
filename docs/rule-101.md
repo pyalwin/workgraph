@@ -43,3 +43,13 @@ Workspace setup remains available through the explicit database initialization c
 ## Dashboard regression measurement
 
 Run `npx tsx --test scripts/test-dashboard.ts`. The fixture calls the summary and tracker loader 100 times across a database containing two owners. Expect 100 read batches, zero standalone statements and no row changes inside the loader. Each batch contains ten SQL statements. Authentication, workspace resolution, subscription setup and the optional briefing read are measured separately. This checks database calls locally. Use Vercel telemetry to measure production request costs.
+
+### Dashboard query plans and rollout
+
+Run `npx tsx scripts/benchmark-dashboard.ts` on Node 24. It forces an in-memory database, creates two synthetic workspaces with 50,000 items, 10,000 open actions and 1,000 decisions in total, then samples 30 summary and tracker reads for the 10,000-item workspace. Inspect the plan and compare read latency, fixture load time and database size on the same machine. These timings exclude Vercel, network latency and provider calls.
+
+The activity and Jira indexes supply rows in display order. A partial action index finds the first open priority by source item. A normalized assignee index narrows personal actions. Counts still depend on the size of the selected workspace. Indexes trade storage and import work for faster reads.
+
+Before routing traffic to a new release, back up the database and run `npx tsx scripts/prepare-schema.ts` with the target DATABASE_URL and any required Turso credentials in the environment. This applies pending schema updates, including index creation. Test on a staging copy first. On large installations, allow for write locks and extra disk space during index creation. If skipped, the first schema initialization can perform that work in a request. No recurring job is required.
+
+Two paired local runs against revision `c651924` reversed the order of the two builds. Median loader times were 275.3 vs 7.1 ms and 253.5 vs 6.7 ms. The database grew from 16,875,520 to 21,565,440 bytes (+27.8%). Fixture insertion took 271–375 ms before and 322–407 ms after. The fixture contains short synthetic titles and two tenants. Benchmark a copy of realistic data before estimating hosting savings.
