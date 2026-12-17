@@ -11,6 +11,8 @@ An idle workspace has no scheduled scan, app-server stream, queue check or model
 | Sync command or connector event | Run the requested sync. Changed Jira records fan out anomaly checks. A manual bulk event can still request a full sweep. |
 | Changed records or new notes | Index pending records for that workspace. A full batch can trigger a continuation. No automatic scan of idle workspaces. |
 | Explicit unmatched PR matching event | Legacy single-tenant operation only. Unmatched PRs lack reliable ownership. Keep this operation out of hosted user actions. |
+| Workspace creation | Save normalized owner aliases in the workspace creation transaction. Dashboard views resolve legacy aliases without writing. |
+| Briefing change or subscription catch-up | Read only the authenticated briefing card. Unchanged revisions return 204. Coalesce notifications arriving during a read. Disconnect invalidates other open tabs. |
 | Workspace mutation | Send a typed invalidation over Inngest Realtime. The browser reads authenticated snapshots, including job deltas by sequence. Focus and reconnect provide catch-up opportunities. Delivery is best effort. |
 | Legacy operator command | Confirm pairing interactively. Each run drains eligible jobs and exits on empty. Service restart loops are disabled. Deferred work requires another invocation. |
 
@@ -37,3 +39,7 @@ The tool replaces the historical table constraint on `(source, source_id)` with 
 Test the copy in an isolated staging instance. Match every historical row to verified import provenance before assigning it to an owner. Keep ambiguous rows quarantined. Validate dependent settings, tags, reports and search against two signed-in accounts before switching traffic. Sync configuration now uses the workspace ID as its key. Review any global `default` settings separately. Leave existing production data untouched until verification is complete. For Turso use an offline SQLite export and restore into a separate database. The script cannot migrate an active remote URL.
 
 Workspace setup remains available through the explicit database initialization command. Application requests never seed the default workspace. Settings reads use a single batch after authorization. A repeated settings update skips identical stored JSON.
+
+## Dashboard regression measurement
+
+Run `npx tsx --test scripts/test-dashboard.ts`. The fixture calls the summary and tracker loader 100 times across a database containing two owners. Expect 100 read batches, zero standalone statements and no row changes inside the loader. Each batch contains ten SQL statements. Authentication, workspace resolution, subscription setup and the optional briefing read are measured separately. This checks database calls locally. Use Vercel telemetry to measure production request costs.

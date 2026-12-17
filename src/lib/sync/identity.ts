@@ -31,12 +31,7 @@ export async function getUserAliases(workspaceId: string, authUserId: string): P
   return new Set(rows.map((r) => normalizeAlias(r.alias)));
 }
 
-export async function seedAliasesFromAuth(
-  workspaceId: string,
-  identity: AuthIdentity,
-  source = '*',
-): Promise<void> {
-  if (!identity.id) return;
+export function authAliases(identity: AuthIdentity): string[] {
   const candidates = new Set<string>();
   const fullName = [identity.firstName, identity.lastName].filter(Boolean).join(' ').trim();
   if (fullName) candidates.add(fullName);
@@ -47,15 +42,7 @@ export async function seedAliasesFromAuth(
     if (handle) candidates.add(handle);
   }
 
-  const db = getLibsqlDb();
-  for (const c of candidates) {
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO workspace_user_aliases (id, workspace_id, auth_user_id, source, alias)
-         VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(uuid(), workspaceId, identity.id, source, normalizeAlias(c));
-  }
+  return [...new Set(Array.from(candidates, normalizeAlias).filter(Boolean))];
 }
 
 export async function recomputeIsMineForSource(

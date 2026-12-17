@@ -1,3 +1,4 @@
+import {readBriefing} from '../src/lib/briefing/view';
 import { MockLanguageModelV3 } from 'ai/test';
 import { getMonthlyUsage } from '../src/lib/ai/usage-store';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -111,6 +112,12 @@ test('Google briefing lifecycle with isolated test data', async t => {
   const saved = await db.prepare('SELECT content FROM google_briefings').get<{ content: string }>();
   assert.ok(saved && !saved.content.includes('suggestion'));
   assert.equal(JSON.parse(decrypt(saved.content))[0].text, 'Test suggestion');
+  const view = await readBriefing('a','alice');
+  assert.ok(view && view !== 'unchanged');
+  assert.equal(view.items[0].text,'Test suggestion');
+  assert.equal(await readBriefing('a','bob',view.revision),null);
+  assert.equal(await readBriefing('a','alice',view.revision),'unchanged');
+  assert.deepEqual(Object.keys(view).sort(), ['checked_at','items','last_success_at','revision','status']);
   const now = Date.now();
   const request = (time = now) => requestBriefingRefresh('a', 'alice', time);
   assert.equal(await requestBriefingRefresh('a', 'bob', now), 'unavailable');
@@ -130,6 +137,8 @@ test('Google briefing lifecycle with isolated test data', async t => {
   assert.equal((await state())?.last_success_at, 123);
   assert.equal((await state())?.content, saved.content);
   assert.equal((await state())?.status, 'error');
+  const failed = await readBriefing('a','alice',view.revision);
+  assert.ok(failed && failed !== 'unchanged' && failed.status === 'error');
   await refreshBriefing(row.generation, async () => {throw new Error('Daily briefing budget reached');});
   assert.equal((await state())?.status, 'budget');
   assert.equal((await state())?.last_success_at, 123);
@@ -141,6 +150,7 @@ test('Google briefing lifecycle with isolated test data', async t => {
   await db.exec("UPDATE workspace_config SET enabled=0 WHERE id='a'");
   await refresh();
   assert.equal(reads, 6);
+  assert.equal(await readBriefing('a','alice'),null);
   assert.equal(await request(now + 2 * manualCooldownMs), 'unavailable');
   await disconnect('a', 'bob');
   assert.equal(stops, 0);

@@ -1,3 +1,4 @@
+import { authAliases } from '@/lib/sync/identity';
 import { NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
@@ -48,6 +49,7 @@ export async function POST(req: Request) {
       preset: body.preset || 'custom-workspace',
       modules: body.modules,
       authUserId: user.id,
+      aliases: authAliases(user),
     });
     return NextResponse.json({ ok: true, workspace });
   } catch (error: any) {

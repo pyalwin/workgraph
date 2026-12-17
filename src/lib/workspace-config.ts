@@ -490,6 +490,7 @@ export async function createWorkspaceConfig(input: {
    * limit and is filtered to only this user in list endpoints.
    */
   authUserId?: string | null;
+  aliases?: string[];
 }): Promise<WorkspaceConfig> {
   await ensureInit();
   const db = getLibsqlDb();
@@ -516,9 +517,15 @@ export async function createWorkspaceConfig(input: {
   });
 
   if (input.authUserId) {
-    await db
-      .prepare('INSERT INTO workspace_config (id, config, enabled, auth_user_id) VALUES (?, ?, 1, ?)')
-      .run(id, JSON.stringify(config), input.authUserId);
+    const owner = input.authUserId;
+    await db.raw.batch([
+      {sql: 'INSERT INTO workspace_config (id, config, enabled, auth_user_id) VALUES (?, ?, 1, ?)',
+        args: [id, JSON.stringify(config), owner]},
+      ...(input.aliases ?? []).map(alias => ({
+        sql: "INSERT OR IGNORE INTO workspace_user_aliases (id, workspace_id, auth_user_id, source, alias) VALUES (?, ?, ?, '*', ?)",
+        args: [crypto.randomUUID(), id, owner, alias],
+      })),
+    ], 'write');
   } else {
     await db
       .prepare('INSERT INTO workspace_config (id, config, enabled) VALUES (?, ?, 1)')

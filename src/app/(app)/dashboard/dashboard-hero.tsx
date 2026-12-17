@@ -1,5 +1,3 @@
-import { withAuth } from '@workos-inc/authkit-nextjs';
-
 interface Snapshot {
   totalItems: number;
   totalDecisions: number;
@@ -19,10 +17,7 @@ function relWhen(iso: string | null): string {
   return `${Math.round(s / 86400)}d ago`;
 }
 
-export async function DashboardHero({ snapshot }: { snapshot: Snapshot }) {
-  const { user } = await withAuth();
-  const greeting = user?.firstName ?? user?.email?.split('@')[0] ?? 'there';
-
+export function DashboardHero({ snapshot, greeting }: { snapshot: Snapshot; greeting: string }) {
   return (
     <header className="dash-hero">
       <div className="dash-hero-text">

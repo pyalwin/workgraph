@@ -38,6 +38,7 @@ export async function disconnect(workspace: string, owner: string) {
   if (!row) return;
   const token = await accessToken(row).catch(() => null);
   await db.prepare('DELETE FROM google_briefings WHERE generation=?').run(row.generation);
+  await emitWorkspaceEvent(workspace, 'briefing.changed');
   // Even if Google is unreachable, stale notifications can no longer match.
   if (token) await stopWatches(row, token);
 }
