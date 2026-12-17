@@ -66,7 +66,7 @@ Commands:
                                     WORKGRAPH_SERVER_URL env var also accepted)
   status                           Show pairing status and verify token
   logout                           Remove local credentials
-  run                              Start polling for jobs (foreground)
+  run                              Process queued jobs once and exit
   service install                  Install as a background service so the agent
                                    auto-starts at login (macOS LaunchAgent /
                                    Linux systemd --user). No terminal needed.

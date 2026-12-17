@@ -313,7 +313,7 @@ export async function enrichItemFully(
   const item = await db
     .prepare(
       `SELECT id, title, body, source, item_type, status, metadata, created_at, updated_at
-       FROM work_items WHERE id = ?`,
+       FROM work_items WHERE id = ? AND workspace_id = ?`,
     )
     .get<{
       id: string;
@@ -325,7 +325,7 @@ export async function enrichItemFully(
       metadata: string | null;
       created_at: string;
       updated_at: string | null;
-    }>(itemId);
+    }>(itemId, workspaceId);
   if (!item) return { ok: false, error: 'item not found' };
 
   const content = [

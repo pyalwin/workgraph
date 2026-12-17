@@ -3,7 +3,7 @@ import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import {
   buildWorkspaceItemFilter,
-  getActiveWorkspaceId,
+  getUserWorkspaceId,
 } from '@/lib/active-workspace';
 import { TrackerSection } from './tracker';
 import { DashboardHero } from './dashboard-hero';
@@ -29,12 +29,12 @@ interface ActivityRow {
   updated_at: string | null;
 }
 
-async function gatherSnapshot(): Promise<{ snapshot: Snapshot; activity: ActivityRow[] }> {
+async function gatherSnapshot(workspaceId: string): Promise<{ snapshot: Snapshot; activity: ActivityRow[] }> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
 
   try {
-    const workspaceId = await getActiveWorkspaceId();
+
     const filter = await buildWorkspaceItemFilter(workspaceId, 'wi');
 
     const totalItemsRow = await db
@@ -101,8 +101,9 @@ async function gatherSnapshot(): Promise<{ snapshot: Snapshot; activity: Activit
 }
 
 export default async function DashboardPage() {
-  const workspaceId = await getActiveWorkspaceId();
-  const { snapshot, activity } = await gatherSnapshot();
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return null; // The workspace shell renders onboarding.
+  const { snapshot, activity } = await gatherSnapshot(workspaceId);
 
   return (
     <div className="dash">

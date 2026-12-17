@@ -1,33 +1,8 @@
-/**
- * POST /api/admin/kick-pipeline
- *
- * Runs the post-sync chain inline so the user can test the full flow
- * without waiting for crons. Steps:
- *
- *   1. chunk pending work_items
- *   2. embed pending chunks
- *   3. enrich orphan PRs (functional_summary from diff)
- *   4. run unmatched PR matcher (auto-attach + populate review candidates)
- *   5. fire workgraph/anomalies.scan event (long-running, async)
- *
- * Steps 1-4 run inline because they're cheap and the user wants results
- * back. Step 5 fires an event because the anomaly scan iterates every
- * workspace+project, which is slower; the user gets a "queued" signal
- * and the scan completes in the background.
- *
- * Body: optional { skip_anomalies?: boolean } — skips step 5 for the
- * impatient.
- *
- * Auth: relies on existing session middleware. No additional gating
- * here — the action is destructive only in the sense of "burns API
- * tokens" which is acceptable for an authenticated user.
- */
+import { getUserWorkspaceId } from '@/lib/active-workspace';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { chunkAllPending } from '@/lib/chunking';
 import { embedAllPending } from '@/lib/embeddings/embed';
-import { enrichOrphanPrIntents } from '@/lib/sync/orphan-pr-enrich';
-import { runUnmatchedPrMatcher } from '@/lib/sync/unmatched-pr-matcher';
 import { inngest } from '@/inngest/client';
 
 export const dynamic = 'force-dynamic';
@@ -40,6 +15,8 @@ interface Body {
 }
 
 export async function POST(req: Request) {
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return NextResponse.json({error:'Workspace required'}, {status:403});
   await ensureSchemaAsync();
 
   let body: Body = {};
@@ -76,43 +53,21 @@ export async function POST(req: Request) {
 
   // Step 1 — chunk
   try {
-    result.chunked = await chunkAllPending({ force: false });
+    result.chunked = await chunkAllPending({ workspaceId, force: false, limit: 500 });
   } catch (err) {
     result.errors.push(`chunk: ${(err as Error).message}`);
   }
 
   // Step 2 — embed
   try {
-    const r = await embedAllPending({ concurrency: 4 });
+    const r = await embedAllPending({ workspaceId, concurrency: 4, limit: 100 });
     result.embedded = { embedded: r.embedded, skipped: r.skipped, failed: r.failed, errors: r.errors };
     if (r.errors.length > 0) result.errors.push(...r.errors.slice(0, 3).map((e) => `embed: ${e}`));
   } catch (err) {
     result.errors.push(`embed: ${(err as Error).message}`);
   }
 
-  // Step 3 — orphan PR intent enrichment
-  try {
-    const r = await enrichOrphanPrIntents({ limit: 100, concurrency: 4 });
-    result.enriched = { scanned: r.scanned, enriched: r.enriched, failed: r.failed };
-    if (r.errors.length > 0) result.errors.push(...r.errors.slice(0, 3).map((e) => `enrich: ${e}`));
-  } catch (err) {
-    result.errors.push(`enrich: ${(err as Error).message}`);
-  }
-
-  // Step 4 — matcher (auto-attach + write review candidates)
-  try {
-    const r = await runUnmatchedPrMatcher();
-    result.matcher = {
-      scanned: r.scanned,
-      matched: r.matched,
-      reviewable: r.reviewable,
-      moved_issue_ids: r.movedIssueIds.length,
-    };
-    if (r.errors.length > 0) result.errors.push(...r.errors.slice(0, 3).map((e) => `matcher: ${e}`));
-  } catch (err) {
-    result.errors.push(`matcher: ${(err as Error).message}`);
-  }
-
+  // Legacy unmatched PR rows lack workspace ownership.
   // Step 5 — anomaly scan (queue, don't block)
   if (skipAnomalies) {
     result.anomaly_scan = 'skipped';
@@ -120,7 +75,7 @@ export async function POST(req: Request) {
     try {
       await inngest.send({
         name: 'workgraph/anomalies.scan',
-        data: { triggered_by: 'admin_kick_pipeline' },
+        data: { workspaceId, triggered_by: 'admin_kick_pipeline' },
       });
       result.anomaly_scan = 'queued';
     } catch (err) {

@@ -2,7 +2,7 @@
  * Linux systemd --user installer.
  *
  * Writes a user-scoped unit to ~/.config/systemd/user/workgraph-agent.service
- * with Restart=always and enables it via `systemctl --user enable --now`.
+ * with Restart=no and enables it via `systemctl --user enable --now`.
  * No root required — runs as the logged-in user.
  *
  * Logs are captured by journald; readable via `journalctl --user -u workgraph-agent`.
@@ -26,7 +26,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=${opts.nodePath} ${opts.binaryPath} run
-Restart=always
+Restart=no
 RestartSec=5
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 

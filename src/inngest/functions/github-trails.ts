@@ -3,7 +3,7 @@
  *
  *   - githubTrailsRefreshWorkspace: per-workspace sync of PR trails
  *   - issuePrSummaryRefresh: per-ticket AI summary + decisions + anomalies
- *   - unmatchedPrAiMatcher: weekly cron, attaches unmatched PRs by similarity
+ *   - unmatchedPrAiMatcher: explicit request, attaches unmatched PRs by similarity
  */
 import { inngest } from '../client';
 import { runGithubTrailsSync } from '@/lib/sync/github-trails';
@@ -90,7 +90,7 @@ export const issuePrSummaryRefresh = inngest.createFunction(
   },
 );
 
-// ─── github.trails.match-unmatched — weekly AI matcher ────────────────────
+// ─── github.trails.match-unmatched — on-demand AI matcher ────────────────────
 //
 // Tries to attach unmatched PR trail rows (no Jira key in title/branch/body)
 // to a likely Jira ticket via embedding similarity + structural signals.
@@ -102,7 +102,6 @@ export const unmatchedPrAiMatcher = inngest.createFunction(
     id: 'unmatched-pr-ai-matcher',
     name: 'GitHub · attach unmatched PRs by AI similarity',
     triggers: [
-      { cron: '0 4 * * 1' },
       { event: 'workgraph/github.trails.match-unmatched' },
     ],
     retries: 1,
@@ -122,26 +121,13 @@ export const unmatchedPrAiMatcher = inngest.createFunction(
     // Fan out per-ticket summary refresh for newly-matched tickets so the
     // delivery narrative + decisions + anomalies pick up the AI-attached PRs.
     if (result.movedIssueIds.length > 0) {
-      // Look up workspace_ids for these tickets — anomaly persistence needs
-      // the workspace id and an item can technically belong to multiple
-      // workspaces in the future. For now, take the first workspace from
-      // workspace_user_aliases as the canonical owner.
-      const workspaceIds = await step.run('resolve-workspace-ids', async () => {
-        const db = getLibsqlDb();
-        const row = await db
-          .prepare(`SELECT DISTINCT workspace_id FROM workspace_user_aliases LIMIT 1`)
-          .get<{ workspace_id: string }>();
-        return row?.workspace_id ?? null;
-      });
-      if (workspaceIds) {
-        await step.sendEvent(
-          'fan-out-summary-after-ai-match',
-          result.movedIssueIds.map((issueItemId) => ({
-            name: 'workgraph/issue.pr-summary.refresh',
-            data: { issueItemId, workspaceId: workspaceIds },
-          })),
-        );
-      }
+      const owners = await step.run('resolve-workspace-ids', () =>
+        getLibsqlDb().prepare(`SELECT id, workspace_id FROM work_items
+          WHERE workspace_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`)
+          .all<{id:string;workspace_id:string}>(JSON.stringify(result.movedIssueIds)));
+      if (owners.length) await step.sendEvent('fan-out-summary-after-ai-match',
+        owners.map(row => ({ name: 'workgraph/issue.pr-summary.refresh',
+          data: { issueItemId: row.id, workspaceId: row.workspace_id } })));
     }
 
     return { enriched, ...result };

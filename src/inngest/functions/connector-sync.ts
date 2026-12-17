@@ -1,12 +1,3 @@
-/**
- * Generic connector sync — for sources without a dedicated pipeline.
- *
- * The Jira flow (jira-sync.ts) does rich post-sync work (enrichment,
- * anomaly detection, project README/OKR/action-item fan-outs). For all
- * other sources (slack, github, notion, gdrive, …) we just want the items
- * pulled into the graph; downstream cron jobs (anomalies, embeddings)
- * pick them up on their own cadence.
- */
 import { runConnectorSync } from '@/lib/connectors/sync-runner';
 import { inngest } from '../client';
 
@@ -38,12 +29,7 @@ export const connectorSyncWorkspace = inngest.createFunction(
       };
     });
 
-    // Fresh items need to be chunked + embedded so the matcher / cross-ref /
-    // chat retrieval pick them up. Half-hourly cron is the safety net; this
-    // event makes the latency closer to "minutes after sync" instead of "up
-    // to 30 minutes." The chunk-embed function is single-flight so concurrent
-    // syncs collapse to one run.
-    if (result.ok && (result.itemsSynced > 0 || result.itemsUpdated > 0)) {
+    if (result.itemsSynced > 0 || result.itemsUpdated > 0) {
       await step.sendEvent('fan-out-chunk-embed', {
         name: 'workgraph/chunk-embed.run',
         data: { from: 'connector-sync', workspaceId: data.workspaceId, slot: data.slot },

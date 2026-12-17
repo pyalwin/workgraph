@@ -69,6 +69,7 @@ export function extractEntities(text: string) {
 }
 
 interface WorkItemRow {
+  workspace_id: string;
   id: string;
   source: string;
   source_id: string;
@@ -189,7 +190,7 @@ async function getItem(itemId: string): Promise<WorkItemRow | null> {
   const db = getLibsqlDb();
   const row = await db
     .prepare(
-      `SELECT id, source, source_id, item_type, title, body, author, created_at, metadata
+      `SELECT id, workspace_id, source, source_id, item_type, title, body, author, created_at, metadata
        FROM work_items WHERE id = ?`,
     )
     .get<WorkItemRow>(itemId);
@@ -582,7 +583,7 @@ function safeParse(s: string | null): any {
 export async function createLinksForItem(itemId: string): Promise<number> {
   await ensureInit();
   const item = await getItem(itemId);
-  if (!item) return 0;
+  if (!item?.workspace_id) return 0;
 
   const candidateIds = await findCandidates(item);
   const db = getLibsqlDb();
@@ -591,10 +592,10 @@ export async function createLinksForItem(itemId: string): Promise<number> {
   for (const cid of candidateIds) {
     const other = await db
       .prepare(
-        `SELECT id, source, source_id, item_type, title, body, author, created_at, metadata
-         FROM work_items WHERE id = ?`,
+        `SELECT id, workspace_id, source, source_id, item_type, title, body, author, created_at, metadata
+         FROM work_items WHERE id = ? AND workspace_id = ?`,
       )
-      .get<WorkItemRow>(cid);
+      .get<WorkItemRow>(cid, item.workspace_id);
     if (!other) continue;
 
     // Explicit or structural → short-circuit
@@ -705,15 +706,15 @@ export async function createLinksForItem(itemId: string): Promise<number> {
 }
 
 export async function createLinksForAll(
-  opts: { limit?: number; verbose?: boolean } = {},
+  opts: { workspaceId?: string; limit?: number; verbose?: boolean } = {},
 ): Promise<{ items: number; links: number; failed: number }> {
   await ensureInit();
   const db = getLibsqlDb();
   const rows = await db
     .prepare(
-      `SELECT id FROM work_items ORDER BY created_at DESC ${opts.limit ? 'LIMIT ?' : ''}`,
+      `SELECT id FROM work_items WHERE workspace_id = ? ORDER BY created_at DESC ${opts.limit ? 'LIMIT ?' : ''}`,
     )
-    .all<{ id: string }>(...(opts.limit ? [opts.limit] : []));
+    .all<{ id: string }>(opts.workspaceId ?? 'default', ...(opts.limit ? [opts.limit] : []));
 
   // Per-item try/catch with brief yield every batch — a single libSQL
   // ECONNRESET shouldn't kill the whole rebuild. setImmediate yield gives

@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceEvents } from '@/lib/events/use-workspace-events';
 
 /**
  * Backlog block — renders the project's todos + features inside the
@@ -96,15 +97,14 @@ export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
     if (res.ok) refresh();
   }
 
+  useWorkspaceEvents(['backlog.changed'], () => void refresh());
+
   async function regenerate() {
     setRefreshing(true);
     try {
       await fetch(`/api/projects/${projectKey}/regenerate`, { method: 'POST' });
     } finally {
       setRefreshing(false);
-      // Items appear asynchronously as the agent runs the job; poll once
-      // after a beat so the UI updates without a manual refresh.
-      setTimeout(refresh, 4000);
     }
   }
 

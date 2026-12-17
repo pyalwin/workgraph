@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test:hosted": "tsx --test scripts/test-briefing.ts scripts/test-idle-compute.ts scripts/test-low-resource.ts scripts/test-embedding-timeout.ts",
+    "test:hosted": "tsx --test scripts/test-briefing.ts scripts/test-idle-compute.ts scripts/test-low-resource.ts scripts/test-embedding-timeout.ts scripts/test-rule-101.ts scripts/test-workspace.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

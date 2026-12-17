@@ -1,3 +1,4 @@
+import { BriefingUpdates } from './briefing-updates';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { getLibsqlDb } from '@/lib/db/libsql';
@@ -23,7 +24,8 @@ export async function Briefing() {
         <p className="text-sm text-slate-600">Workgraph sends short excerpts from up to 10 unread primary inbox threads and details of up to six meetings to its AI provider. Access is read-only.</p>
         <a className="btn btn-primary" href={'/api/oauth/start?source=google_briefing&workspace=' + encodeURIComponent(workspace)}>Connect Gmail and Calendar</a>
       </> : <>
-        {row.status === 'pending' && <p>Preparing your first briefing. Refresh this page in a minute.</p>}
+        <BriefingUpdates />
+        {row.status === 'pending' && <p>Preparing your first briefing.</p>}
         {row.status === 'error' && <p>The latest refresh failed. Check your Google connection. Earlier suggestions may be outdated.</p>}
         {row.status === 'budget' && <p>AI budget reached. Earlier suggestions may be outdated.</p>}
         {row.status === 'ready' && !items.length && <p>No follow-ups found in your recent unread mail or next 24 hours.</p>}

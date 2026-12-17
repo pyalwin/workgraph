@@ -67,6 +67,7 @@ export const workItems = sqliteTable(
   'work_items',
   {
     id: text('id').primaryKey(),
+    workspaceId: text('workspace_id'),
     source: text('source').notNull(),
     sourceId: text('source_id').notNull(),
     itemType: text('item_type').notNull(),
@@ -88,7 +89,7 @@ export const workItems = sqliteTable(
     traceEventAt: text('trace_event_at'),
   },
   (t) => [
-    uniqueIndex('uniq_work_items_source').on(t.source, t.sourceId),
+    uniqueIndex('idx_items_workspace_source').on(t.workspaceId, t.source, t.sourceId),
     index('idx_items_source').on(t.source),
     index('idx_items_status').on(t.status),
     index('idx_items_created').on(t.createdAt),

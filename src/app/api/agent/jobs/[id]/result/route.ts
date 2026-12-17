@@ -1,3 +1,4 @@
+import { emitWorkspaceEvent } from '@/lib/events/publish';
 /**
  * POST /api/agent/jobs/:id/result
  *
@@ -40,6 +41,7 @@ interface JobRow {
   kind: string;
   status: string;
   workspace_id: string;
+  assigned_to: string | null;
   params: string;
   attempt: number;
 }
@@ -74,14 +76,14 @@ export async function POST(
   const db = getLibsqlDb();
 
   const job = await db
-    .prepare(`SELECT id, kind, status, workspace_id, params, attempt FROM agent_jobs WHERE id = ?`)
+    .prepare(`SELECT id, kind, status, workspace_id, assigned_to, params, attempt FROM agent_jobs WHERE id = ?`)
     .get<JobRow>(jobId);
 
   if (!job) {
     return NextResponse.json({ error: 'Job not found' }, { status: 404 });
   }
 
-  if (job.workspace_id !== identity.workspaceId) {
+  if (job.workspace_id !== identity.workspaceId || job.assigned_to !== identity.agentId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -115,9 +117,11 @@ export async function POST(
            WHERE id = ?`,
         )
         .run(errMsg, attempts, jobId);
-      void inngest
+      await inngest
         .send({ name: 'agent/job.failed', data: { job_id: jobId, kind: job.kind, error: errMsg } })
         .catch(() => {});
+      await emitWorkspaceEvent(identity.workspaceId, 'job.changed', job.id);
+      await emitWorkspaceEvent(identity.workspaceId, 'almanac.doc.changed');
       return NextResponse.json({ ok: true, status: 'failed_after_defers', attempts });
     }
 
@@ -204,19 +208,12 @@ export async function POST(
     }
   }
 
-  // Inngest event emission. 'agent/job.completed' is needed by the
-  // gmailEnrichOnComplete listener to detect end-of-wave and kick off
-  // crossref + pipeline rebuild. Older almanac flow only listens on
-  // .failed but emitting .completed too is additive.
-  const eventName = status === 'failed' ? 'agent/job.failed' : 'agent/job.completed';
-  void inngest
-    .send({
-      name: eventName,
-      data: { job_id: jobId, kind: job.kind, params: jobParams },
-    })
-    .catch(() => {
-      /* DB update already succeeded; Inngest is fire-and-forget */
-    });
+  if (status === 'failed') {
+    await inngest.send({name: 'agent/job.failed', data: {job_id: jobId, kind: job.kind}})
+      .catch(() => console.warn('Job failure notification failed'));
+  }
 
+  await emitWorkspaceEvent(identity.workspaceId, 'job.changed', job.id);
+  if (job.kind.startsWith('almanac')) await emitWorkspaceEvent(identity.workspaceId, 'almanac.doc.changed');
   return NextResponse.json({ ok: true });
 }

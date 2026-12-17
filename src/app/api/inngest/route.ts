@@ -6,8 +6,7 @@ import { functions } from '@/inngest/functions';
  * Inngest serve endpoint.
  *
  * Local dev: the Inngest dev server (http://localhost:8288) auto-discovers
- * this URL on startup. Each registered function appears in the dev UI; cron
- * triggers fire automatically.
+ * this URL on startup. Each registered function appears in the dev UI.
  *
  * Production: Inngest Cloud POSTs here when an event matches a function's
  * trigger. Requests are signed; the SDK verifies via INNGEST_SIGNING_KEY.

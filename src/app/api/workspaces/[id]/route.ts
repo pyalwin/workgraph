@@ -21,9 +21,7 @@ async function authorize(workspaceId: string): Promise<{ userId: string } | Next
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const owner = await getWorkspaceOwner(workspaceId);
-  // Allow owner-matched workspaces and unclaimed legacy rows. Anything
-  // else is a cross-user access attempt.
-  if (owner !== null && owner !== user.id) {
+  if (owner !== user.id) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
   return { userId: user.id };

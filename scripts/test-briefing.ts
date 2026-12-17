@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { decrypt } from '../src/lib/crypto';
-import { connectBriefing, disconnect, refreshBriefing } from '../src/lib/briefing/service';
+import { registerWatch, connectBriefing, disconnect, refreshBriefing } from '../src/lib/briefing/service';
 import { reserveCall, summarize } from '../src/lib/briefing/model';
 import { inngest } from '../src/inngest/client';
 import { POST } from '../src/app/api/google/push/route';
@@ -33,7 +33,7 @@ test('Google briefing lifecycle with isolated test data', async t => {
   let sent = 0;
   const deliveries = new Set<string>();
   t.mock.method(inngest, 'send', async (event: { id: string; data: object }) => {
-    assert.deepEqual(Object.keys(event.data), ['generation']);
+    assert.deepEqual(Object.keys(event.data), sent ? ['generation'] : ['generation','deadline']);
     deliveries.add(event.id);
     sent++;
   });
@@ -63,6 +63,8 @@ test('Google briefing lifecycle with isolated test data', async t => {
   const row = await db.prepare('SELECT * FROM google_briefings').get<{ generation: string; refresh_enc: string }>();
   assert.ok(row);
   assert.notEqual(row.refresh_enc, 'refresh');
+  assert.ok(await registerWatch(row.generation, 0));
+  assert.equal(await registerWatch(row.generation, 0), undefined);
   let calls = 0;
   const refresh = () => refreshBriefing(row.generation, async (workspace, sources) => {
     assert.equal(workspace, 'a');

@@ -1,3 +1,4 @@
+import { emitWorkspaceEvent } from '../events/publish';
 import { randomUUID } from 'node:crypto';
 import { inngest } from '../../inngest/client';
 import { encrypt } from '../crypto';
@@ -18,8 +19,12 @@ export async function connectBriefing(workspace: string, owner: string, token: s
      VALUES (?,?,?,?,?,?,?)`,
   ).run(workspace, owner, generation, mailboxHash(profile.emailAddress), encrypt(refresh), encrypt(token),
     expires ? Date.parse(expires) : 0);
-  // Maintenance will retry if delivery fails after the connection is saved.
-  await enqueue(generation, 'connected').catch(() => console.warn('Briefing queued for maintenance retry'));
+  try {
+    await inngest.send({name: 'google/briefing.watch', id: hash(generation), data: {generation, deadline: 0}});
+  } catch {
+    await db.prepare('DELETE FROM google_briefings WHERE generation=?').run(generation);
+    throw new Error('Could not start Google notifications');
+  }
 }
 
 export async function enqueue(generation: string, delivery: string) {
@@ -37,6 +42,25 @@ export async function disconnect(workspace: string, owner: string) {
   if (token) await stopWatches(row, token);
 }
 
+export async function registerWatch(generation: string, deadline: number) {
+  if (!briefingEnabled()) return;
+  await ensureSchemaAsync();
+  const db = getLibsqlDb();
+  const row = await db.prepare(
+    `SELECT b.* FROM google_briefings b JOIN workspace_config w ON w.id=b.workspace_id
+     WHERE b.generation=? AND w.auth_user_id=b.owner AND w.enabled=1`,
+  ).get<Connection>(generation);
+  if (!row) return;
+  if (row.renew_at !== deadline || deadline > Date.now()) return;
+  try {
+    return await renew(row, await accessToken(row));
+  } catch {
+    await db.prepare("UPDATE google_briefings SET status='error' WHERE generation=?").run(generation);
+    await emitWorkspaceEvent(row.workspace_id, 'briefing.changed');
+    throw new Error('Google watch registration failed');
+  }
+}
+
 export async function refreshBriefing(generation: string, generate = summarize) {
   if (!briefingEnabled()) return;
   await ensureSchemaAsync();
@@ -48,13 +72,6 @@ export async function refreshBriefing(generation: string, generate = summarize) 
   if (!row) return;
   try {
     const token = await accessToken(row);
-    if (row.renew_at <= Date.now()) {
-      // Gmail sends a notification immediately after watch. Back off before
-      // registration so a failed Calendar watch cannot cause a push loop.
-      await db.prepare('UPDATE google_briefings SET renew_at=? WHERE generation=?')
-        .run(Date.now() + 15 * 60_000, generation);
-      await renew(row, token);
-    }
     const sources = await snapshot(token);
     const digest = hash(JSON.stringify(sources));
     if (row.digest === digest) {
@@ -78,5 +95,7 @@ export async function refreshBriefing(generation: string, generate = summarize) 
       .run(budget ? 'budget' : 'error', Date.now(), generation);
     // Do not expose message contents, credentials or provider errors in workflow logs.
     if (!budget) throw new Error('Briefing refresh failed');
+  } finally {
+    await emitWorkspaceEvent(row.workspace_id, 'briefing.changed');
   }
 }

@@ -238,9 +238,9 @@ export async function enrichItem(workspaceId: string, itemId: string, systemProm
   const item = (await db
     .prepare(
       `SELECT id, title, body, source, item_type, status, metadata, created_at, updated_at
-       FROM work_items WHERE id = ?`,
+       FROM work_items WHERE id = ? AND workspace_id = ?`,
     )
-    .get(itemId)) as any;
+    .get(itemId, workspaceId)) as any;
   if (!item) return false;
 
   const result = await callHaiku(systemPrompt, item.title, item.source, item.item_type, item.body);
@@ -277,11 +277,11 @@ export async function enrichAll(
   const workspaceId = options.workspaceId ?? 'default';
   const limit = options.limit ?? 1000;
   const concurrency = options.concurrency ?? 5;
-  const whereClause = options.force ? '' : 'WHERE enriched_at IS NULL';
+  const whereClause = options.force ? '' : 'AND enriched_at IS NULL';
 
   const items = await db
-    .prepare(`SELECT id, title FROM work_items ${whereClause} ORDER BY created_at DESC LIMIT ?`)
-    .all<{ id: string; title: string }>(limit);
+    .prepare(`SELECT id, title FROM work_items WHERE workspace_id=? ${whereClause} ORDER BY created_at DESC LIMIT ?`)
+    .all<{ id: string; title: string }>(workspaceId, limit);
 
   console.log(`  ${items.length} items to enrich (concurrency: ${concurrency})`);
   if (items.length === 0) {

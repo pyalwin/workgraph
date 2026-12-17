@@ -1,3 +1,4 @@
+import { emitWorkspaceEvent } from '@/lib/events/publish';
 /**
  * Bulk ingest endpoint for the local agent's almanac.backlog job to POST
  * its inferred items. Stable-id idempotent — re-running the job won't
@@ -101,6 +102,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
     }
   }
 
+  await emitWorkspaceEvent(workspaceId, 'backlog.changed');
   return NextResponse.json({
     ok: true,
     received: incoming.length,

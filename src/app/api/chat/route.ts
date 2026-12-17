@@ -6,7 +6,7 @@ import {
   type UIMessage,
 } from 'ai';
 import { getModel } from '@/lib/ai';
-import { buildChatTools } from '@/lib/ai/chat-tools';
+import { hostedTools } from '@/lib/ai/chat-tools';
 import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { getOpenUIPrompt } from '@/lib/ai/openui-prompt';
@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
   const { user } = await withAuth();
   const workspaceId = user && await ownedWorkspaceId(user.id);
   if (!workspaceId) return new Response('Workspace required', { status: 403 });
-  const { runQuery, describeSchema, ...tools } = buildChatTools(workspaceId);
+  const tools = hostedTools(workspaceId);
 
   // Resolve thread: reuse existing, or auto-create on first turn. When the
   // client provides an id that doesn't exist yet, create the row WITH that

@@ -27,7 +27,7 @@ const BACKOFF_STEPS = [1000, 2000, 4000, 8000, 16000, 30000];
  */
 export class EventSink {
   private buffer: RuntimeEvent[] = [];
-  private flushTimer: ReturnType<typeof setInterval> | null = null;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
   private backoffIndex = 0;
   private backoffTimer: ReturnType<typeof setTimeout> | null = null;
@@ -36,14 +36,19 @@ export class EventSink {
   constructor(
     private readonly jobId: string,
     private readonly config: AgentConfig,
-  ) {
-    this.flushTimer = setInterval(() => {
+  ) {}
+
+  private scheduleFlush() {
+    if (this.closed || this.flushTimer || this.backoffTimer || !this.buffer.length) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
       void this.maybeFlush();
     }, FLUSH_INTERVAL_MS);
   }
 
   emit(event: RuntimeEvent): void {
     this.buffer.push(event);
+    this.scheduleFlush();
     echoEvent(this.jobId, event);
     if (this.buffer.length >= FLUSH_BATCH_SIZE) {
       void this.maybeFlush();
@@ -53,7 +58,7 @@ export class EventSink {
   async close(): Promise<void> {
     this.closed = true;
     if (this.flushTimer !== null) {
-      clearInterval(this.flushTimer);
+      clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
     if (this.backoffTimer !== null) {
@@ -97,11 +102,17 @@ export class EventSink {
       this.scheduleRetry(err);
     } finally {
       this.flushing = false;
+      this.scheduleFlush();
     }
   }
 
   private scheduleRetry(err: unknown): void {
-    if (this.backoffTimer !== null) return; // already scheduled
+    if (this.closed || this.backoffTimer !== null) return;
+    if (this.backoffIndex >= BACKOFF_STEPS.length) {
+      this.closed = true;
+      console.warn('Event delivery retries exhausted');
+      return;
+    }
     const delay = BACKOFF_STEPS[Math.min(this.backoffIndex, BACKOFF_STEPS.length - 1)];
     this.backoffIndex++;
     console.error(

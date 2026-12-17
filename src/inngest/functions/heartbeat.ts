@@ -24,7 +24,7 @@ export const heartbeat = inngest.createFunction(
       const db = getLibsqlDb();
 
       const detail = JSON.stringify({
-        trigger: event.name === 'workgraph/heartbeat.tick' ? 'manual' : 'cron',
+        trigger: event.name,
         node: process.version,
       });
 

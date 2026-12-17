@@ -1,13 +1,3 @@
-/**
- * Scheduled JIRA sync orchestrator — fully durable inside Inngest.
- *
- * Two functions:
- *   - jira.sync.tick    — cron every 6 hours; lists enabled JIRA connectors
- *                         across all workspaces and fans out one event per.
- *   - jira.sync.workspace — event-triggered; runs the MCP sync inline as an
- *                         Inngest step (no subprocess, no polling), then
- *                         runs enrichment + project fan-outs.
- */
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import { runConnectorSync } from '@/lib/connectors/sync-runner';
@@ -36,14 +26,13 @@ async function listEnabledConnectors(): Promise<ConnectorConfigRow[]> {
     .all<ConnectorConfigRow>();
 }
 
-// ─── connector.sync.tick — every 6 hours, all connectors ───────────────────
+// ─── connector.sync.tick — on demand, all connectors ───────────────────
 
 export const jiraSyncTick = inngest.createFunction(
   {
     id: 'connector-sync-tick',
-    name: 'Connectors · scheduled sync tick',
+    name: 'Connectors · explicit sync request',
     triggers: [
-      { cron: '0 */6 * * *' },
       { event: 'workgraph/jira.sync.tick' },
       { event: 'workgraph/connector.sync.tick' },
     ],
@@ -121,18 +110,23 @@ export const jiraSyncWorkspace = inngest.createFunction(
       );
     }
 
+    if (!syncResult.itemsSynced && !syncResult.itemsUpdated) return {workspaceId, slot, sync: syncResult};
+    await step.sendEvent('scan-changed-workspace', {
+      name: 'workgraph/anomalies.scan', data: {workspaceId},
+    });
+
     const enriched = await step.run('enrich-changed-items', async () => {
       await ensureSchemaAsync();
       const db = getLibsqlDb();
       const rows = await db
         .prepare(
           `SELECT id FROM work_items
-           WHERE source = 'jira'
+           WHERE workspace_id=? AND source = 'jira'
              AND (enriched_at IS NULL OR enriched_at < COALESCE(updated_at, created_at))
            ORDER BY COALESCE(updated_at, created_at) DESC
            LIMIT ?`,
         )
-        .all<{ id: string }>(ENRICH_BATCH);
+        .all<{ id: string }>(workspaceId, ENRICH_BATCH);
 
       let ok = 0;
       let failed = 0;
@@ -162,9 +156,9 @@ export const jiraSyncWorkspace = inngest.createFunction(
         .prepare(
           `SELECT DISTINCT json_extract(metadata, '$.entity_key') AS k
            FROM work_items
-           WHERE source='jira' AND json_extract(metadata, '$.entity_key') IS NOT NULL`,
+           WHERE workspace_id=? AND source='jira' AND json_extract(metadata, '$.entity_key') IS NOT NULL`,
         )
-        .all<{ k: string }>();
+        .all<{ k: string }>(workspaceId);
       return rows.map((r) => r.k);
     });
 

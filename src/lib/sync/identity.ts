@@ -68,8 +68,8 @@ export async function recomputeIsMineForSource(
 
   const db = getLibsqlDb();
   const items = await db
-    .prepare(`SELECT id, author, metadata FROM work_items WHERE source = ?`)
-    .all<{ id: string; author: string | null; metadata: string | null }>(source);
+    .prepare(`SELECT id, author, metadata FROM work_items WHERE source = ? AND workspace_id=?`)
+    .all<{ id: string; author: string | null; metadata: string | null }>(source, workspaceId);
 
   let updated = 0;
 

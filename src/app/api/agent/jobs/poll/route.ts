@@ -1,17 +1,3 @@
-/**
- * POST /api/agent/jobs/poll
- *
- * Long-poll for the next queued job in this agent's workspace.
- * Returns one job or null. Body: { wait_ms?: number } (max 25000).
- *
- * Uses SELECT with a retry loop (5s intervals for legacy agents) as a v1 substitute for
- * SELECT FOR UPDATE SKIP LOCKED, which libSQL (SQLite) does not support.
- * Assignment is serialised by updating status in a single UPDATE statement;
- * the WHERE clause guards against races.
- *
- * Auth: Bearer token.
- */
-
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuid } from 'uuid';
 import { verifyAgentToken, type AgentIdentity } from '@/lib/agent-auth';
@@ -19,9 +5,6 @@ import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 
 export const dynamic = 'force-dynamic';
-
-const MAX_WAIT_MS = 25_000;
-const POLL_INTERVAL_MS = 5_000;
 
 interface JobRow {
   id: string;
@@ -76,48 +59,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  let waitMs = 0;
-  try {
-    const body = (await req.json()) as { wait_ms?: number };
-    if (typeof body.wait_ms === 'number') {
-      waitMs = Math.min(Math.max(0, body.wait_ms), MAX_WAIT_MS);
-    }
-  } catch {
-    // Body is optional
+  if ((await req.json().catch(() => null))?.mode !== 'on-demand') {
+    return NextResponse.json({error: 'Upgrade to the on-demand agent'}, {status: 403});
   }
-
   await ensureSchemaAsync();
-
-  const deadline = Date.now() + waitMs;
-
-  while (true) {
-    const job = await tryAssignJob(identity);
-    if (job) {
-      return NextResponse.json({
-        job: {
-          id: job.id,
-          workspace_id: job.workspace_id,
-          kind: job.kind,
-          params: JSON.parse(job.params) as unknown,
-          attempt: job.attempt,
-          created_at: job.created_at,
-        },
-      });
-    }
-
-    if (req.signal.aborted || Date.now() + POLL_INTERVAL_MS > deadline) {
-      return NextResponse.json({ job: null });
-    }
-
-    await new Promise<void>((resolve) => {
-      function finish() {
-        clearTimeout(timer);
-        req.signal.removeEventListener('abort', finish);
-        resolve();
-      }
-      const timer = setTimeout(finish, POLL_INTERVAL_MS);
-      req.signal.addEventListener('abort', finish, { once: true });
+  const job = await tryAssignJob(identity);
+  if (job) {
+    return NextResponse.json({
+      job: {
+        id: job.id,
+        workspace_id: job.workspace_id,
+        kind: job.kind,
+        params: JSON.parse(job.params) as unknown,
+        attempt: job.attempt,
+        created_at: job.created_at,
+      },
     });
-    if (req.signal.aborted) return NextResponse.json({ job: null });
   }
+
+  return NextResponse.json({job: null});
 }

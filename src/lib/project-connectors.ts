@@ -258,8 +258,8 @@ export async function buildProjectItemFilter(
   // Legacy fallback: no bindings yet, behave as before (JIRA key = project key).
   if (jiraRefs.length === 0 && githubRefs.length === 0 && slackRefs.length === 0 && notionRefs.length === 0) {
     return {
-      sql: `(${sourceCol} = 'jira' AND ${meta('$.project')} = ?)`,
-      params: [projectKey.toUpperCase()],
+      sql: `${prefix}workspace_id = ? AND (${sourceCol} = 'jira' AND ${meta('$.project')} = ?)`,
+      params: [workspaceId, projectKey.toUpperCase()],
     };
   }
 
@@ -303,7 +303,7 @@ export async function buildProjectItemFilter(
   }
 
   return {
-    sql: `(${clauses.join(' OR ')})`,
-    params,
+    sql: `${prefix}workspace_id = ? AND (${clauses.join(' OR ')})`,
+    params: [workspaceId, ...params],
   };
 }

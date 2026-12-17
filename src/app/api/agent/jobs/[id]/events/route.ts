@@ -1,3 +1,4 @@
+import { emitWorkspaceEvent } from '@/lib/events/publish';
 /**
  * POST /api/agent/jobs/:id/events
  *
@@ -93,7 +94,8 @@ export async function POST(
   }
 
   if (events.length === 0) {
-    return NextResponse.json({ ok: true, inserted: 0 });
+    await emitWorkspaceEvent(identity.workspaceId, 'job.changed', job.id);
+  return NextResponse.json({ ok: true, inserted: 0 });
   }
 
   // Assign seq numbers starting from MAX(seq)+1 for this job.
@@ -134,5 +136,6 @@ export async function POST(
       .run(jobId);
   }
 
+  await emitWorkspaceEvent(identity.workspaceId, 'job.changed', job.id);
   return NextResponse.json({ ok: true, inserted: events.length });
 }

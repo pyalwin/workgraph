@@ -1,20 +1,5 @@
 'use client';
-
-/**
- * LiveJobStream
- *
- * Opens an EventSource on GET /api/jobs/:jobId/events?since=<seq>.
- * Renders incoming RuntimeEvents compactly:
- *   - log    → grey text
- *   - tool-call  → "tool name + truncated args" in a small pill
- *   - tool-result → collapsed by default, expand on click
- *   - text-delta → not shown (rely on polling refetch for final markdown)
- *   - usage  → token/cost summary at the bottom
- *   - finish → closes stream, calls onFinish()
- *
- * Auto-scrolls to the latest event unless the user has scrolled up.
- * On reconnect, resumes from the last seen seq.
- */
+import { useWorkspaceEvents } from '@/lib/events/use-workspace-events';
 
 import { useEffect, useRef, useState } from 'react';
 
@@ -137,90 +122,48 @@ export function LiveJobStream({ jobId, onFinish }: LiveJobStreamProps) {
   const lastSeqRef = useRef<number>(-1);
   const scrollRef = useRef<HTMLDivElement>(null);
   const userScrolledRef = useRef(false);
-  const esRef = useRef<EventSource | null>(null);
-  // doneRef mirrors `done` for closure-safe reads inside reconnect timers.
-  const doneRef = useRef(false);
-
+  const finish = useRef(onFinish);
+  finish.current = onFinish;
+  const update = useRef<() => void>(() => {});
   useEffect(() => {
-    doneRef.current = false;
     setDone(false);
     setEvents([]);
     setErrorMsg(null);
     lastSeqRef.current = -1;
-
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let attempt = 0;
-
-    const connect = () => {
-      if (doneRef.current) return;
-      esRef.current?.close();
-
-      const since = lastSeqRef.current;
-      const url = `/api/jobs/${jobId}/events?since=${since}`;
-      const es = new EventSource(url);
-      esRef.current = es;
-
-      es.onopen = () => {
-        attempt = 0;
-      };
-
-      es.onmessage = (e: MessageEvent) => {
-        let parsed: { seq?: number; type: RuntimeEventType; payload?: RuntimeEvent } & RuntimeEvent;
-        try {
-          parsed = JSON.parse(e.data as string) as typeof parsed;
-        } catch {
-          return;
-        }
-
-        if (parsed.type === '_stream_end') {
-          doneRef.current = true;
+    const controller = new AbortController();
+    let busy = false, pending = false, ended = false;
+    async function load() {
+      if (ended || controller.signal.aborted) return;
+      if (busy) { pending = true; return; }
+      busy = true;
+      pending = false;
+      try {
+        const res = await fetch(`/api/jobs/${jobId}/events?since=${lastSeqRef.current}`, {signal: controller.signal});
+        if (!res.ok) throw new Error();
+        const page: {events: EnrichedEvent[]; done: boolean} = await res.json();
+        if (controller.signal.aborted) return;
+        setErrorMsg(null);
+        lastSeqRef.current = page.events.at(-1)?.seq ?? lastSeqRef.current;
+        setEvents(prev => [...prev, ...page.events.filter(e => e.event.type !== 'text-delta')]);
+        if (page.done || page.events.some(e => e.event.type === 'finish')) {
+          ended = true;
           setDone(true);
-          es.close();
-          onFinish?.();
-          return;
+          finish.current?.();
         }
-
-        const seq = parsed.seq ?? 0;
-        const payload = (parsed as { payload?: RuntimeEvent }).payload ?? (parsed as RuntimeEvent);
-        lastSeqRef.current = Math.max(lastSeqRef.current, seq);
-
-        if (payload.type === 'finish') {
-          setEvents((prev) => [...prev, { seq, event: payload }]);
-          doneRef.current = true;
-          setDone(true);
-          es.close();
-          onFinish?.();
-          return;
-        }
-
-        if (payload.type === 'text-delta') return;
-
-        setEvents((prev) => [...prev, { seq, event: payload }]);
-      };
-
-      es.onerror = () => {
-        es.close();
-        if (doneRef.current) return;
-        // Exponential backoff with cap — avoids the 2s-flat reconnect loop
-        // when the job_id doesn't exist or the user lacks access.
-        attempt += 1;
-        if (attempt > 6) {
-          setErrorMsg('Lost connection to job stream — refresh to retry.');
-          return;
-        }
-        const delay = Math.min(2000 * 2 ** (attempt - 1), 30_000);
-        reconnectTimer = setTimeout(connect, delay);
-      };
-    };
-
-    connect();
-
-    return () => {
-      doneRef.current = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      esRef.current?.close();
-    };
-  }, [jobId, onFinish]);
+      } catch {
+        if (!controller.signal.aborted) setErrorMsg('Could not load job events. Refresh to retry.');
+      } finally {
+        busy = false;
+        if (pending && !ended) void load();
+      }
+    }
+    update.current = load;
+    void load();
+    return () => controller.abort();
+  }, [jobId]);
+  useWorkspaceEvents(['job.changed'], notice => {
+    if (!notice || notice.id === jobId) update.current();
+  }, !done);
 
   // Auto-scroll
   useEffect(() => {

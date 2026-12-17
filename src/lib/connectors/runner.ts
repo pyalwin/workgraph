@@ -32,12 +32,12 @@ export interface RunPipelineOptions extends RunOptions {
   workspaceId?: string;
 }
 
-export async function lastSyncedAt(source: string): Promise<string | null> {
+export async function lastSyncedAt(source: string, workspaceId = 'default'): Promise<string | null> {
   await ensureInit();
   const db = getLibsqlDb();
   const row = await db
-    .prepare('SELECT MAX(updated_at) as updated FROM work_items WHERE source = ?')
-    .get<{ updated: string | null }>(source);
+    .prepare('SELECT MAX(updated_at) as updated FROM work_items WHERE workspace_id = ? AND source = ?')
+    .get<{ updated: string | null }>(workspaceId, source);
   return row?.updated ?? null;
 }
 
@@ -58,6 +58,7 @@ export async function lastSyncedAtByBucket(
   source: string,
   bucketKey: string,
   expected: string[],
+  workspaceId = 'default',
 ): Promise<Record<string, string>> {
   await ensureInit();
   if (expected.length === 0) return {};
@@ -66,10 +67,10 @@ export async function lastSyncedAtByBucket(
     .prepare(
       `SELECT json_extract(metadata, '$.${bucketKey}') as bucket, MAX(updated_at) as updated
        FROM work_items
-       WHERE source = ? AND json_extract(metadata, '$.${bucketKey}') IS NOT NULL
+       WHERE workspace_id = ? AND source = ? AND json_extract(metadata, '$.${bucketKey}') IS NOT NULL
        GROUP BY bucket`,
     )
-    .all<{ bucket: string | null; updated: string | null }>(source);
+    .all<{ bucket: string | null; updated: string | null }>(workspaceId, source);
   const out: Record<string, string> = {};
   const expectedSet = new Set(expected);
   for (const r of rows) {
@@ -103,7 +104,7 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
   if (connector.incremental) {
     const buckets = connector.incremental.getBuckets(opts.options ?? {});
     if (buckets.length > 0) {
-      bucketLastSynced = await lastSyncedAtByBucket(connector.source, connector.incremental.bucketField, buckets);
+      bucketLastSynced = await lastSyncedAtByBucket(connector.source, connector.incremental.bucketField, buckets, opts.workspaceId);
     }
   }
 
@@ -182,9 +183,10 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
       const existing = await lookupDb
         .prepare(
           `SELECT source_id, updated_at FROM work_items
-           WHERE source = ? AND source_id IN (${placeholders})`,
+           WHERE workspace_id = ? AND source = ? AND source_id IN (${placeholders})`,
         )
         .all<{ source_id: string; updated_at: string | null }>(
+          opts.workspaceId ?? 'default',
           connector.source,
           ...previewIds.map((p) => p.sourceId),
         );
@@ -309,7 +311,8 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
     return { source: connector.source, itemsSynced: 0, itemsUpdated: 0, itemsSkipped: 0, errors };
   }
 
-  const result = await ingestItems(collected);
+  const changedIds = new Set<string>();
+  const result = await ingestItems(collected, opts.workspaceId, changedIds);
 
   // Pipeline-link matching for founder-preset workspaces. Runs only when the
   // caller passed a workspaceId. Failures must NOT fail the ingest — the
@@ -339,7 +342,7 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
       confidence: l.confidence,
     }));
     try {
-      const linkResult = await ingestLinks(linkRows);
+      const linkResult = await ingestLinks(linkRows, opts.workspaceId);
       log(`links inserted=${linkResult.inserted} skipped=${linkResult.skipped}`);
     } catch (err: any) {
       errors.push(`${connector.source} links: ${err.message}`);
@@ -352,21 +355,15 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
   // We only process items just synced/updated to keep this cheap.
   if (collected.length > 0 && !opts.dryRun) {
     try {
-      const lookupDb = getLibsqlDb();
-      const lookupSql = 'SELECT id FROM work_items WHERE source = ? AND source_id = ?';
       let processed = 0;
       let crossLinks = 0;
-      for (const item of collected) {
-        const row = await lookupDb
-          .prepare(lookupSql)
-          .get<{ id: string }>(item.source, item.source_id);
-        if (!row) continue;
+      for (const id of changedIds) {
         try {
-          crossLinks += await createLinksForItem(row.id);
+          crossLinks += await createLinksForItem(id);
           processed++;
         } catch (err: any) {
           // crossref failures shouldn't fail the sync — log and continue
-          errors.push(`${connector.source} crossref ${item.source_id}: ${err.message}`);
+          errors.push(`${connector.source} crossref ${id}: ${err.message}`);
         }
       }
       log(`crossref processed=${processed} new-edges=${crossLinks}`);

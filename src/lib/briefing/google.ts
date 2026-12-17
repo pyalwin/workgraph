@@ -75,17 +75,19 @@ export async function renew(row: Connection, token: string) {
   // A sync notification can arrive before watch returns. The registration
   // job always refreshes the snapshot after saving the new channel.
   const expiry = Math.min(Number(watch.expiration), Number(channel.expiration));
-  if (!Number.isFinite(expiry) || expiry <= now || !channel.resourceId) throw new Error('Invalid Google watch');
+  if (!Number.isFinite(expiry) || expiry <= now + 60_000 || !channel.resourceId) throw new Error('Invalid Google watch');
+  const deadline = Math.min(now + 23 * 3600_000, now + Math.floor((expiry - now) * 0.8));
   const saved = await getLibsqlDb().prepare(
     `UPDATE google_briefings SET channel=?, resource=?, channel_secret=?, calendar_expiry=?, renew_at=?
      WHERE generation=?`,
   ).run(id, channel.resourceId, hash(secret), Number(channel.expiration),
-    Math.min(now + 23 * 3600_000, now + Math.floor((expiry - now) * 0.8)), row.generation);
+    deadline, row.generation);
   if (!saved.changes) {
     await stopCalendar({ ...row, channel: id, resource: channel.resourceId }, token);
     throw new Error('Disconnected');
   }
   await stopCalendar(row, token).catch(() => undefined);
+  return deadline;
 }
 
 export interface Source {

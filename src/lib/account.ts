@@ -192,20 +192,10 @@ export async function deleteUserAccount(authUserId: string): Promise<AccountDele
       }
     }
 
-    // 6. work_items orphan cleanup. work_items is workspace-agnostic but
-    //    sourced from workspace_connector_configs. After we've deleted this
-    //    user's connector configs, any work_item whose source is now
-    //    *only* configured under the deleted workspaces (or under no
-    //    workspace at all) is orphaned and should go.
-    try {
-      const orphanSql = `
-        DELETE FROM work_items
-        WHERE source NOT IN (SELECT DISTINCT source FROM workspace_connector_configs)
-      `;
-      const r = await db.prepare(orphanSql).run();
-      workItemsDeleted = r.changes ?? 0;
-    } catch (err: any) {
-      warnings.push(`work_items cleanup: ${err?.message ?? err}`);
+    const { cleanupSourceData } = await import('./sync/cleanup');
+    for (const id of workspaceIds) {
+      const sources = await db.prepare('SELECT DISTINCT source FROM work_items WHERE workspace_id=?').all<{source:string}>(id);
+      for (const { source } of sources) workItemsDeleted += (await cleanupSourceData(source, id)).itemsDeleted;
     }
 
     // 7. Finally, drop the workspace_config row(s). Done last so partial

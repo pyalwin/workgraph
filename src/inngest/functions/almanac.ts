@@ -1,3 +1,4 @@
+import { emitWorkspaceEvent } from '@/lib/events/publish';
 /**
  * Almanac Inngest functions.
  *
@@ -104,6 +105,7 @@ export const almanacFanOutSections = inngest.createFunction(
         createdJobIds.push(jobId);
       }
 
+      await emitWorkspaceEvent(doc.workspace_id, 'almanac.doc.changed');
       return createdJobIds;
     });
 
@@ -156,6 +158,8 @@ export const almanacAssemble = inngest.createFunction(
         )
         .run(docId);
 
+      const doc = await db.prepare('SELECT workspace_id FROM almanac_docs WHERE id=?').get<{workspace_id:string}>(docId);
+      if (doc) await emitWorkspaceEvent(doc.workspace_id, 'almanac.doc.changed');
       return { assembled: true };
     });
 

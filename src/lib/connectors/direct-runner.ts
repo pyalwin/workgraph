@@ -186,7 +186,8 @@ export async function runDirectConnector(
     };
   }
 
-  const result = await ingestItems(collected);
+  const changedIds = new Set<string>();
+  const result = await ingestItems(collected, opts.workspaceId, changedIds);
 
   // Pipeline-link matching for founder-preset workspaces. Failures must NOT
   // fail the ingest. (Phase D, spec 4.3)
@@ -212,7 +213,7 @@ export async function runDirectConnector(
       confidence: l.confidence,
     }));
     try {
-      const linkResult = await ingestLinks(linkRows);
+      const linkResult = await ingestLinks(linkRows, opts.workspaceId);
       log(`links inserted=${linkResult.inserted} skipped=${linkResult.skipped}`);
     } catch (err: any) {
       errors.push(`${connector.source} links: ${err?.message || String(err)}`);
@@ -223,20 +224,14 @@ export async function runDirectConnector(
   // discoverable from Jira-key / GitHub-url mentions and vice versa.
   if (collected.length > 0) {
     try {
-      const lookupDb = getLibsqlDb();
-      const lookupSql = 'SELECT id FROM work_items WHERE source = ? AND source_id = ?';
       let processed = 0;
       let crossLinks = 0;
-      for (const item of collected) {
-        const row = await lookupDb
-          .prepare(lookupSql)
-          .get<{ id: string }>(item.source, item.source_id);
-        if (!row) continue;
+      for (const id of changedIds) {
         try {
-          crossLinks += await createLinksForItem(row.id);
+          crossLinks += await createLinksForItem(id);
           processed++;
         } catch (err: any) {
-          errors.push(`${connector.source} crossref ${item.source_id}: ${err?.message || String(err)}`);
+          errors.push(`${connector.source} crossref ${id}: ${err?.message || String(err)}`);
         }
       }
       log(`crossref processed=${processed} new-edges=${crossLinks}`);

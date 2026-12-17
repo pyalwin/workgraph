@@ -1,7 +1,7 @@
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 
-const FALLBACK = 'default';
+
 
 /** Resolve ownership without assigning unclaimed customer data at login. */
 export async function ownedWorkspaceId(userId: string): Promise<string | null> {
@@ -26,15 +26,7 @@ export async function getUserWorkspaceId(): Promise<string | null> {
   }
   if (!userId) return null;
 
-  await ensureSchemaAsync();
-  const db = getLibsqlDb();
-
-  const owned = await db
-    .prepare('SELECT id FROM workspace_config WHERE auth_user_id = ? ORDER BY id LIMIT 1')
-    .get<{ id: string }>(userId);
-  if (owned?.id) return owned.id;
-
-  return null;
+  return ownedWorkspaceId(userId);
 }
 
 /**
@@ -47,7 +39,9 @@ export async function userHasWorkspace(): Promise<boolean> {
 }
 
 export async function getActiveWorkspaceId(): Promise<string> {
-  return (await getUserWorkspaceId()) ?? FALLBACK;
+  const id = await getUserWorkspaceId();
+  if (!id) throw new Error('Active workspace required');
+  return id;
 }
 
 // The authenticated account determines scope, even for legacy URLs.
@@ -55,38 +49,12 @@ export async function getRequestWorkspaceId(_searchParams: URLSearchParams): Pro
   return getActiveWorkspaceId();
 }
 
-/**
- * Builds a SQL fragment that filters work_items to those whose source has
- * a connector configured in the given workspace. Used to scope user-facing
- * read paths to the active workspace under Option-2 (shared work_items
- * table; per-workspace visibility via JOIN).
- *
- * Usage:
- *   const filter = await buildWorkspaceItemFilter(workspaceId, 'wi');
- *   db.prepare(`SELECT * FROM work_items wi WHERE ${filter.sql}`).all(...filter.params);
- *
- * tableAlias: prefix used for `source`. Pass '' for unqualified queries.
- *
- * If the workspace has no connector configs, returns a fragment that matches
- * nothing — so a freshly-created workspace shows zero items rather than
- * leaking cross-workspace data.
- */
+/** The owning workspace is stored on every imported item. Source names
+ * are shared by unrelated customers and cannot establish visibility. */
 export async function buildWorkspaceItemFilter(
   workspaceId: string,
   tableAlias = '',
 ): Promise<{ sql: string; params: string[] }> {
-  await ensureSchemaAsync();
-  const rows = await getLibsqlDb()
-    .prepare('SELECT DISTINCT source FROM workspace_connector_configs WHERE workspace_id = ?')
-    .all<{ source: string }>(workspaceId);
-  const sources = rows.map((r) => r.source).filter(Boolean);
   const prefix = tableAlias ? `${tableAlias}.` : '';
-  if (sources.length === 0) {
-    return { sql: '0 = 1', params: [] };
-  }
-  const placeholders = sources.map(() => '?').join(', ');
-  return {
-    sql: `${prefix}source IN (${placeholders})`,
-    params: sources,
-  };
+  return { sql: `${prefix}workspace_id = ?`, params: [workspaceId] };
 }

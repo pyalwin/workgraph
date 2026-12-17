@@ -121,7 +121,7 @@ export async function embedChunkIds(
 }
 
 export async function embedAllPending(
-  opts: { limit?: number; concurrency?: number } = {},
+  opts: { workspaceId?: string; limit?: number; concurrency?: number } = {},
 ): Promise<EmbedResult> {
   await ensureInit();
   const db = getLibsqlDb();
@@ -134,10 +134,11 @@ export async function embedAllPending(
       `SELECT ic.id FROM item_chunks ic
        LEFT JOIN chunk_embeddings_meta m ON m.chunk_id = ic.id
        WHERE m.chunk_id IS NULL
+       ${opts.workspaceId ? 'AND ic.item_id IN (SELECT id FROM work_items WHERE workspace_id=?)' : ''}
        ORDER BY ic.id ASC
        LIMIT ?`,
     )
-    .all<{ id: number }>(limit);
+    .all<{ id: number }>(...(opts.workspaceId ? [opts.workspaceId, limit] : [limit]));
   return embedChunkIds(rows.map(r => r.id), { concurrency: opts.concurrency });
 }
 

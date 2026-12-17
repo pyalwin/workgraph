@@ -1,3 +1,4 @@
+import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import {
@@ -5,7 +6,6 @@ import {
   getConnectorConfig,
   isSyncRunActive,
   markConnectorTested,
-  reapStaleSyncs,
   redactConfig,
   upsertConnectorConfig,
 } from '@/lib/connectors/config-store';
@@ -27,8 +27,9 @@ export async function GET(
 ) {
   try {
     await ensureSchemaAsync();
-    await reapStaleSyncs();
     const { id: workspaceId, slot } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const decodedSlot = decodeURIComponent(slot);
     const cfg = await getConnectorConfig(workspaceId, decodedSlot);
     if (cfg && cfg.lastSyncStatus === 'running' && !isSyncRunActive(cfg)) {
@@ -48,6 +49,8 @@ export async function DELETE(
   try {
     await ensureSchemaAsync();
     const { id: workspaceId, slot } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const decodedSlot = decodeURIComponent(slot);
     const removed = await deleteConnectorConfig(workspaceId, decodedSlot);
     return NextResponse.json({ ok: true, removed });
@@ -63,6 +66,8 @@ export async function PATCH(
   try {
     await ensureSchemaAsync();
     const { id: workspaceId, slot } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const decodedSlot = decodeURIComponent(slot);
     const body = await req.json();
 

@@ -85,7 +85,7 @@ export async function persistChunks(itemId: string, chunks: ChunkInput[]): Promi
  * Chunk every work_item that doesn't already have chunks (or force-rechunk if requested).
  * Returns aggregate counts.
  */
-export async function chunkAllPending(opts: { force?: boolean; limit?: number } = {}): Promise<{ items: number; chunks: number }> {
+export async function chunkAllPending(opts: { workspaceId?: string; force?: boolean; limit?: number } = {}): Promise<{ items: number; chunks: number }> {
   await ensureInit();
   const db = getLibsqlDb();
   const limit = opts.limit ?? 100000;
@@ -97,11 +97,12 @@ export async function chunkAllPending(opts: { force?: boolean; limit?: number } 
   const idRows = await db
     .prepare(
       `SELECT wi.id FROM work_items wi
-       ${force ? '' : 'WHERE NOT EXISTS (SELECT 1 FROM item_chunks ic WHERE ic.item_id=wi.id) AND NOT EXISTS (SELECT 1 FROM empty_chunk_items e WHERE e.item_id=wi.id)'}
+       WHERE ${opts.workspaceId ? 'wi.workspace_id=?' : '1=1'}
+       ${force ? '' : 'AND NOT EXISTS (SELECT 1 FROM item_chunks ic WHERE ic.item_id=wi.id) AND NOT EXISTS (SELECT 1 FROM empty_chunk_items e WHERE e.item_id=wi.id)'}
        ORDER BY wi.created_at DESC
        LIMIT ?`,
     )
-    .all<{ id: string }>(limit);
+    .all<{ id: string }>(...(opts.workspaceId ? [opts.workspaceId, limit] : [limit]));
 
   const BATCH = 50;
   let processed = 0;

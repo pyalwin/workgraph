@@ -23,6 +23,7 @@ async function ensureInit(): Promise<void> {
  */
 export async function ingestLinks(
   links: LinkRowInput[],
+  workspaceId = 'default',
 ): Promise<{ inserted: number; skipped: number }> {
   await ensureInit();
   const db = getLibsqlDb();
@@ -32,11 +33,11 @@ export async function ingestLinks(
 
   for (const l of links) {
     const src = await db
-      .prepare('SELECT id FROM work_items WHERE source = ? AND source_id = ?')
-      .get<{ id: string }>(l.from.source, l.from.source_id);
+      .prepare('SELECT id FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?')
+      .get<{ id: string }>(workspaceId, l.from.source, l.from.source_id);
     const tgt = await db
-      .prepare('SELECT id FROM work_items WHERE source = ? AND source_id = ?')
-      .get<{ id: string }>(l.to.source, l.to.source_id);
+      .prepare('SELECT id FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?')
+      .get<{ id: string }>(workspaceId, l.to.source, l.to.source_id);
     if (!src || !tgt || src.id === tgt.id) {
       skipped++;
       continue;
@@ -53,7 +54,7 @@ export async function ingestLinks(
   return { inserted, skipped };
 }
 
-export async function ingestItems(items: WorkItemInput[]): Promise<SyncResult> {
+export async function ingestItems(items: WorkItemInput[], workspaceId = 'default', changedIds?: Set<string>): Promise<SyncResult> {
   await ensureInit();
   const db = getLibsqlDb();
 
@@ -69,9 +70,9 @@ export async function ingestItems(items: WorkItemInput[]): Promise<SyncResult> {
     try {
       const existing = (await db
         .prepare(
-          'SELECT id, title, body, status, priority, author, url, metadata FROM work_items WHERE source = ? AND source_id = ?',
+          'SELECT id, title, body, status, priority, author, url, metadata FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?',
         )
-        .get(item.source, item.source_id)) as
+        .get(workspaceId, item.source, item.source_id)) as
         | {
             id: string;
             title: string;
@@ -86,13 +87,15 @@ export async function ingestItems(items: WorkItemInput[]): Promise<SyncResult> {
       const metadataStr = item.metadata ? JSON.stringify(item.metadata) : null;
 
       if (!existing) {
+        const id = uuid();
         await db
           .prepare(
-            `INSERT INTO work_items (id, source, source_id, item_type, title, body, author, status, priority, url, metadata, created_at, updated_at, synced_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+            `INSERT INTO work_items (id, workspace_id, source, source_id, item_type, title, body, author, status, priority, url, metadata, created_at, updated_at, synced_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
           )
           .run(
-            uuid(),
+            id,
+            workspaceId,
             item.source,
             item.source_id,
             item.item_type,
@@ -106,6 +109,7 @@ export async function ingestItems(items: WorkItemInput[]): Promise<SyncResult> {
             item.created_at,
             item.updated_at,
           );
+        changedIds?.add(id);
         result.itemsSynced++;
       } else {
         const incoming = {
@@ -124,7 +128,7 @@ export async function ingestItems(items: WorkItemInput[]): Promise<SyncResult> {
           await db
             .prepare(
               `UPDATE work_items SET title = ?, body = ?, author = ?, status = ?, priority = ?, url = ?, metadata = ?, updated_at = ?, synced_at = datetime('now')
-               WHERE source = ? AND source_id = ?`,
+               WHERE workspace_id = ? AND source = ? AND source_id = ?`,
             )
             .run(
               item.title,
@@ -135,16 +139,13 @@ export async function ingestItems(items: WorkItemInput[]): Promise<SyncResult> {
               item.url,
               metadataStr,
               item.updated_at,
+              workspaceId,
               item.source,
               item.source_id,
             );
+          changedIds?.add(existing.id);
           result.itemsUpdated++;
         } else {
-          await db
-            .prepare(
-              "UPDATE work_items SET synced_at = datetime('now') WHERE source = ? AND source_id = ?",
-            )
-            .run(item.source, item.source_id);
           result.itemsSkipped++;
         }
       }

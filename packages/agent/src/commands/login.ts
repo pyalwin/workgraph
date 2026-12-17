@@ -14,7 +14,6 @@ import { writeConfig } from '../config.js';
  */
 const HOSTED_DEFAULT_URL = 'https://workgraph.space';
 const DEV_BASE_URL = 'http://localhost:3000';
-const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
 interface PairStartResponse {
@@ -84,8 +83,7 @@ export async function loginCommand(argv: string[]): Promise<void> {
   // Step 2: Poll until confirmed or expired.
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    await sleep(POLL_INTERVAL_MS);
-
+    if (!await confirmYes('Finished confirming in the browser? [Y/n] ')) return;
     let pollRes: PairPollResponse;
     try {
       pollRes = (await apiFetchPublic(baseUrl, '/api/agent/pair/poll', {
@@ -111,36 +109,7 @@ export async function loginCommand(argv: string[]): Promise<void> {
       });
       console.log(`\nPaired successfully. Agent ID: ${pollRes.agent_id}`);
 
-      // Offer to install as a background service so the user doesn't have
-      // to keep a terminal open. Only on supported OSes; skip the prompt
-      // entirely on Windows / other platforms.
-      const { getInstaller } = await import('../service/index.js');
-      const installer = getInstaller();
-      if (installer && (await shouldOfferService())) {
-        const yes = await confirmYes(
-          '\nInstall the agent as a background service so it runs automatically? [Y/n] ',
-        );
-        if (yes) {
-          try {
-            const { realpathSync } = await import('node:fs');
-            const binaryPath = (() => {
-              try { return realpathSync(process.argv[1]); }
-              catch { return process.argv[1]; }
-            })();
-            await installer.install({ binaryPath, nodePath: process.execPath });
-            console.log(`✓ Background service installed and started.`);
-            console.log(`  Status: workgraph service status`);
-            console.log(`  Logs:   workgraph service logs`);
-          } catch (err) {
-            console.error(`Service install failed: ${err instanceof Error ? err.message : String(err)}`);
-            console.error(`You can still run the agent manually with: workgraph run`);
-          }
-        } else {
-          console.log('Run `workgraph run` to start accepting jobs (or `workgraph service install` later).');
-        }
-      } else {
-        console.log('Run `workgraph run` to start accepting jobs.');
-      }
+      console.log('Run workgraph run to process queued jobs on demand.');
       return;
     }
 
@@ -150,7 +119,7 @@ export async function loginCommand(argv: string[]): Promise<void> {
     }
 
     // status === 'pending' — keep polling.
-    process.stdout.write('.');
+    console.log('Pairing still pending.');
   }
 
   console.error('\nTimed out waiting for confirmation. Run `workgraph login` again.');
@@ -180,24 +149,6 @@ function parseUrlFlag(argv: string[]): string | null {
 function normalize(url: string): string {
   // Strip trailing slash so paths concat cleanly later.
   return url.replace(/\/+$/, '');
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Only offer the service install when:
- *   - stdin is a TTY (we can actually read a y/n answer), AND
- *   - the user didn't pass `--no-service` to opt out, AND
- *   - WORKGRAPH_NO_SERVICE env var is not set.
- * Always skip for CI / non-interactive environments.
- */
-async function shouldOfferService(): Promise<boolean> {
-  if (!process.stdin.isTTY) return false;
-  if (process.argv.includes('--no-service')) return false;
-  if (process.env['WORKGRAPH_NO_SERVICE']) return false;
-  return true;
 }
 
 /**

@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceEvents } from '@/lib/events/use-workspace-events';
 
 /**
  * AlmanacDocClient
@@ -75,15 +76,6 @@ interface DocResponse {
 /* ------------------------------------------------------------------ */
 /* Constants                                                           */
 /* ------------------------------------------------------------------ */
-
-const POLL_INTERVAL_MS = 5000;
-
-const IN_FLIGHT_STATUSES = new Set(['queued', 'drafting', 'outlining']);
-
-function isInFlight(sections: SectionData[], docStatus: string): boolean {
-  if (docStatus === 'outlining') return true;
-  return sections.some((s) => IN_FLIGHT_STATUSES.has(s.status));
-}
 
 const DOC_STATUS_LABEL: Record<string, string> = {
   outlining: 'Outlining',
@@ -454,7 +446,6 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
   };
 
   const isMountedRef = useRef(true);
-  const dataRef = useRef<DocResponse | null>(null);
 
   const fetchDoc = useCallback(async () => {
     try {
@@ -462,7 +453,6 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
       if (!res.ok) return;
       const json = (await res.json()) as DocResponse;
       if (!isMountedRef.current) return;
-      dataRef.current = json;
       setData(json);
       setLoading(false);
     } catch {
@@ -474,22 +464,13 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
     isMountedRef.current = true;
     void fetchDoc();
 
-    // Single interval; tick decides whether to fetch or stop. Avoids the
-    // setState-updater + recursion pattern that React 19 Strict Mode would
-    // double-invoke, fanning timers out exponentially.
-    const interval = setInterval(() => {
-      if (!legacyAgentEnabled || document.hidden || !isMountedRef.current) return;
-      const d = dataRef.current;
-      if (!d) return; // initial fetch hasn't returned yet
-      if (!isInFlight(d.sections, d.doc.status)) return; // nothing in flight; idle
-      void fetchDoc();
-    }, POLL_INTERVAL_MS);
-
     return () => {
       isMountedRef.current = false;
-      clearInterval(interval);
+
     };
   }, [docId, fetchDoc]);
+
+  useWorkspaceEvents(['almanac.doc.changed'], fetchDoc, legacyAgentEnabled);
 
   const handleRegen = async (sectionId: string) => {
     setRegenError(null);
@@ -505,7 +486,6 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
         return;
       }
       // Immediately refetch to get the updated section status; the interval
-      // will resume polling automatically while it's in flight.
       await fetchDoc();
     } catch {
       setRegenError('Network error — please try again');

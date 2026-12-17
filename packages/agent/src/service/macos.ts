@@ -2,7 +2,7 @@
  * macOS LaunchAgent installer.
  *
  * Writes a LaunchAgent plist to ~/Library/LaunchAgents/com.workgraph.agent.plist
- * with KeepAlive=true + RunAtLoad=true so the agent auto-starts at login
+ * with KeepAlive=false + RunAtLoad=true so the agent auto-starts at login
  * AND auto-restarts if it crashes. Loaded via `launchctl bootstrap`
  * (preferred on macOS 10.10+; falls back to `launchctl load` on older).
  *
@@ -41,7 +41,7 @@ function plistXml(opts: { nodePath: string; binaryPath: string }): string {
     <true/>
 
     <key>KeepAlive</key>
-    <true/>
+    <false/>
 
     <key>StandardOutPath</key>
     <string>${LOG_PATH}</string>

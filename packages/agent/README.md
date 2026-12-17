@@ -1,3 +1,5 @@
+> Legacy self-hosted use only. Remove older background installations with `workgraph service uninstall`. Start each queue drain explicitly with `workgraph run`. Deferred jobs require another invocation when eligible.
+
 # @workgraph/agent
 
 Local agent for [Workgraph](https://workgraph.space). Polls the
@@ -29,7 +31,7 @@ workgraph login --dev              # Pair with a local dev server (http://localh
 workgraph login --url <url>        # Pair with a self-hosted instance
 workgraph status                   # Show pairing status and agent info
 workgraph logout                   # Remove local credentials
-workgraph run                      # Start polling for jobs (foreground; wrap with launchd/systemd)
+workgraph run                      # Process available jobs once and exit
 workgraph repo add <owner/name> <path>   # Map a local repo path (skips auto-clone)
 workgraph repo list                # Show mapped repos
 workgraph repo remove <owner/name> # Remove a repo mapping
@@ -83,7 +85,7 @@ WORKGRAPH_CONFIG_DIR=~/.workgraph-dev npm run dev:repo -- list
 
 The globally-installed `workgraph` binary keeps using `~/.workgraph` as
 before — they do not see each other's config, repo maps, or auto-managed
-clones. Run them in separate terminals if you want both polling at once.
+clones. Run them in separate terminals if you want both processing jobs at once.
 
 ## Test
 

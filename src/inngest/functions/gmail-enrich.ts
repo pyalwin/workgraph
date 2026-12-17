@@ -30,7 +30,7 @@ export const gmailEnrichWaveComplete = inngest.createFunction(
     if (!await legacyMailOwner(event.data.workspace_id)) return;
     const crossref = await step.run('crossref', async () => {
       const { createLinksForAll } = await import('@/lib/crossref');
-      return createLinksForAll({});
+      return createLinksForAll({workspaceId: event.data.workspace_id});
     });
 
     const pipeline = await step.run('pipeline-graph', async () => {

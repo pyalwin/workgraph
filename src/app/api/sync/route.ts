@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
     const enrichResult = await enrichAll({ workspaceId, concurrency: 5 });
 
     // Cross-reference + metrics
-    await createLinksForAll();
+    await createLinksForAll({workspaceId});
     await computeAllMetrics(workspaceId);
 
     // Project recaps
@@ -33,27 +33,17 @@ export async function POST(req: NextRequest) {
       .prepare(`SELECT COUNT(*) as c FROM work_items wi WHERE ${filter.sql}`)
       .get<{ c: number }>(...filter.params);
     const totalItems = totalItemsRow?.c ?? 0;
-    const totalLinksRow = await db.prepare('SELECT COUNT(*) as c FROM links').get<{ c: number }>();
+    const totalLinksRow = await db.prepare('SELECT COUNT(*) as c FROM links l JOIN work_items w ON w.id=l.source_item_id WHERE w.workspace_id=?').get<{ c: number }>(workspaceId);
     const totalLinks = totalLinksRow?.c ?? 0;
 
-    // Per-source breakdown — only sources configured in this workspace.
-    const wsSources = await db
-      .prepare(
-        'SELECT DISTINCT source FROM workspace_connector_configs WHERE workspace_id = ?',
-      )
-      .all<{ source: string }>(workspaceId);
-    const breakdown: Record<string, number> = {};
-    for (const { source } of wsSources) {
-      const row = await db
-        .prepare('SELECT COUNT(*) as c FROM work_items WHERE source = ?')
-        .get<{ c: number }>(source);
-      breakdown[source] = row?.c ?? 0;
-    }
+    const counts = await db.prepare('SELECT source, COUNT(*) AS n FROM work_items WHERE workspace_id=? GROUP BY source')
+      .all<{source:string; n:number}>(workspaceId);
+    const breakdown = Object.fromEntries(counts.map(row => [row.source, row.n]));
 
     // Goals classification summary — counts scoped to this workspace.
     const goalStats = await db
       .prepare(
-        `SELECT g.name, COUNT(it.item_id) as item_count
+        `SELECT g.name, COUNT(wi.id) as item_count
          FROM goals g
          LEFT JOIN item_tags it ON it.tag_id = g.id
          LEFT JOIN work_items wi ON wi.id = it.item_id AND ${filter.sql}
@@ -84,32 +74,16 @@ export async function GET() {
     const db = getLibsqlDb();
     const workspaceId = await getActiveWorkspaceId();
 
-    // Only show status for connectors actually configured in this workspace.
-    const wsSources = await db
-      .prepare(
-        'SELECT DISTINCT source FROM workspace_connector_configs WHERE workspace_id = ?',
-      )
-      .all<{ source: string }>(workspaceId);
-    const status: Record<string, any> = {};
-
-    for (const { source } of wsSources) {
-      const countRow = await db
-        .prepare('SELECT COUNT(*) as c FROM work_items WHERE source = ?')
-        .get<{ c: number }>(source);
-      const lastSync = await db
-        .prepare(
-          "SELECT completed_at FROM sync_log WHERE source = ? AND status = 'success' ORDER BY completed_at DESC LIMIT 1",
-        )
-        .get<{ completed_at: string }>(source);
-      status[source] = { count: countRow?.c ?? 0, lastSync: lastSync?.completed_at || null };
-    }
-
-    const filter = await buildWorkspaceItemFilter(workspaceId, 'wi');
-    const totalItemsRow = await db
-      .prepare(`SELECT COUNT(*) as c FROM work_items wi WHERE ${filter.sql}`)
-      .get<{ c: number }>(...filter.params);
-    const totalVersionsRow = await db.prepare('SELECT COUNT(*) as c FROM work_item_versions').get<{ c: number }>();
-    const totalLinksRow = await db.prepare('SELECT COUNT(*) as c FROM links').get<{ c: number }>();
+    const rows = await db.prepare(`
+      SELECT c.source, c.lastSync, COUNT(w.id) AS n FROM (
+        SELECT source, MAX(last_sync_completed_at) AS lastSync FROM workspace_connector_configs
+        WHERE workspace_id=? GROUP BY source
+      ) c LEFT JOIN work_items w ON w.source=c.source AND w.workspace_id=? GROUP BY c.source
+    `).all<{source:string; lastSync:string|null; n:number}>(workspaceId,workspaceId);
+    const status = Object.fromEntries(rows.map(r => [r.source,{count:r.n,lastSync:r.lastSync}]));
+    const totalItemsRow = await db.prepare('SELECT COUNT(*) c FROM work_items WHERE workspace_id=?').get<{c:number}>(workspaceId);
+    const totalVersionsRow = await db.prepare('SELECT COUNT(*) c FROM work_item_versions v JOIN work_items w ON w.id=v.item_id WHERE w.workspace_id=?').get<{c:number}>(workspaceId);
+    const totalLinksRow = await db.prepare('SELECT COUNT(*) c FROM links l JOIN work_items w ON w.id=l.source_item_id WHERE w.workspace_id=?').get<{c:number}>(workspaceId);
 
     return NextResponse.json({
       totalItems: totalItemsRow?.c ?? 0,

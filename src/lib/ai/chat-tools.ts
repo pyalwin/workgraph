@@ -1,3 +1,4 @@
+import { queueIndex } from '@/lib/events/index-items';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { v4 as uuid } from 'uuid';
@@ -514,10 +515,11 @@ Rules:
       const sourceId = `note-${id.slice(0, 8)}`;
       await db
         .prepare(
-          `INSERT INTO work_items (id, source, source_id, item_type, title, body, status, created_at, updated_at, synced_at)
-           VALUES (?, 'manual', ?, 'note', ?, ?, 'open', ?, ?, datetime('now'))`,
+          `INSERT INTO work_items (id, workspace_id, source, source_id, item_type, title, body, status, created_at, updated_at, synced_at)
+           VALUES (?, ?, 'manual', ?, 'note', ?, ?, 'open', ?, ?, datetime('now'))`,
         )
-        .run(id, sourceId, title.trim(), body?.trim() || null, now, now);
+        .run(id, workspaceId, sourceId, title.trim(), body?.trim() || null, now, now);
+      await queueIndex(workspaceId);
       return { id, source_id: sourceId, title };
     },
   }),
@@ -525,3 +527,9 @@ Rules:
 }
 
 export type ChatTools = ReturnType<typeof buildChatTools>;
+
+// Explicit allowlist. Legacy global reporting and SQL tools cannot run in hosted sessions.
+export function hostedTools(workspaceId: string) {
+  const {countItems, listItems, groupItems, searchKnowledge, createNote} = buildChatTools(workspaceId);
+  return {countItems, listItems, groupItems, searchKnowledge, createNote};
+}

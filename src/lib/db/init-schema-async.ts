@@ -81,6 +81,7 @@ const DDL = `
   );
 
   CREATE TABLE IF NOT EXISTS work_items (
+    workspace_id TEXT,
     id TEXT PRIMARY KEY,
     source TEXT NOT NULL,
     source_id TEXT NOT NULL,
@@ -103,9 +104,10 @@ const DDL = `
     pr_summary TEXT,
     pr_summary_generated_at TEXT,
     gap_analysis TEXT,
-    gap_analysis_generated_at TEXT,
-    UNIQUE(source, source_id)
+    gap_analysis_generated_at TEXT
   );
+  CREATE INDEX IF NOT EXISTS idx_items_workspace_created ON work_items(workspace_id, created_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_items_workspace_source ON work_items(workspace_id, source, source_id);
 
   CREATE TABLE IF NOT EXISTS tags (
     id TEXT PRIMARY KEY,
@@ -790,6 +792,9 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
   }
 
   const migrations: string[] = [
+    // Legacy rows have no verified owner. Leave them unassigned until
+    // an operator can establish provenance from the original import.
+    `ALTER TABLE work_items ADD COLUMN workspace_id TEXT`,
     // Columns added to tables that already existed in older deploys. The
     // CREATE TABLE blocks below are no-ops once a table exists, so any
     // column we have grown since the original deploy needs an explicit
@@ -973,7 +978,7 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '002-briefing';
+    const version = '003-item-ownership';
     try {
       const applied = await db.prepare('SELECT version FROM workgraph_migrations WHERE version = ?').get(version);
       if (applied) return;

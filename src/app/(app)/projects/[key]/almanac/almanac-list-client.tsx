@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceEvents } from '@/lib/events/use-workspace-events';
 
 /**
  * AlmanacListClient
@@ -86,7 +87,8 @@ function GenerateForm({ projectKey, onCancel, onCreated }: GenerateFormProps) {
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
 
-  // Fetch agent status on mount and refresh every 15s while the form is open.
+  const [revision, changed] = useState(0);
+  useWorkspaceEvents(['agent.status'], () => changed(n => n + 1), legacyAgentEnabled);
   useEffect(() => {
     let cancelled = false;
     const fetchStatus = async () => {
@@ -108,12 +110,11 @@ function GenerateForm({ projectKey, onCancel, onCreated }: GenerateFormProps) {
       }
     };
     void fetchStatus();
-    const interval = setInterval(() => { if (!document.hidden) void fetchStatus(); }, 15_000);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+
     };
-  }, [projectKey]);
+  }, [projectKey, revision]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,3 +1,4 @@
+import { emitWorkspaceEvent } from '@/lib/events/publish';
 /**
  * POST /api/agent/heartbeat
  *
@@ -79,5 +80,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       identity.agentId,
     );
 
+  await emitWorkspaceEvent(identity.workspaceId, 'agent.status');
   return NextResponse.json({ ok: true });
 }

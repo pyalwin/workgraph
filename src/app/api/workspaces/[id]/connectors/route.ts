@@ -1,3 +1,4 @@
+import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import {
@@ -5,7 +6,6 @@ import {
   isSyncRunActive,
   listConnectorConfigs,
   mergeStdioSecrets,
-  reapStaleSyncs,
   redactConfig,
   upsertConnectorConfig,
   type ConnectorConfigPayload,
@@ -22,11 +22,9 @@ export async function GET(
 ) {
   try {
     await ensureSchemaAsync();
-    // Sweep crashed-running rows on every list call. Cheap (one UPDATE) and
-    // keeps the UI from showing stuck-running connectors after a worker
-    // restart, OOM, or a lost Inngest event.
-    await reapStaleSyncs();
     const { id: workspaceId } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const configs = (await listConnectorConfigs(workspaceId)).map((cfg) => {
       // Defensive: row may have escaped the sweep (race with reap).
       // Force-flip status='running' to 'error' if past the active window so
@@ -50,6 +48,8 @@ export async function POST(
   try {
     await ensureSchemaAsync();
     const { id: workspaceId } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const body = await req.json();
 
     const slot = String(body.slot || '').trim();

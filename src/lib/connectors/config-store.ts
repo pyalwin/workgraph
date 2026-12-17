@@ -165,7 +165,7 @@ export async function upsertConnectorConfig(input: UpsertInput): Promise<Connect
 
   const saved = await getConnectorConfig(input.workspaceId, input.slot);
   if (!saved) throw new Error('upsertConnectorConfig: row vanished after upsert');
-  void emitWorkspaceEvent(input.workspaceId, 'connector.changed', {
+  await emitWorkspaceEvent(input.workspaceId, 'connector.changed', {
     slot: input.slot,
     source: input.source,
     status: saved.status,
@@ -180,7 +180,7 @@ export async function deleteConnectorConfig(workspaceId: string, slot: string): 
     .prepare('DELETE FROM workspace_connector_configs WHERE workspace_id = ? AND slot = ?')
     .run(workspaceId, slot);
   if (result.changes > 0) {
-    void emitWorkspaceEvent(workspaceId, 'connector.changed', {
+    await emitWorkspaceEvent(workspaceId, 'connector.changed', {
       slot,
       reason: 'deleted',
     });
@@ -200,7 +200,7 @@ export async function markConnectorTested(
       `UPDATE workspace_connector_configs SET last_tested_at = ?, last_error = ?, updated_at = ? WHERE workspace_id = ? AND slot = ?`,
     )
     .run(now, result.error ?? null, now, workspaceId, slot);
-  void emitWorkspaceEvent(workspaceId, 'connector.changed', {
+  await emitWorkspaceEvent(workspaceId, 'connector.changed', {
     slot,
     reason: 'tested',
     testOk: result.ok,
@@ -215,7 +215,7 @@ export async function markSyncStarted(workspaceId: string, slot: string): Promis
       `UPDATE workspace_connector_configs SET last_sync_started_at = ?, last_sync_status = 'running', last_sync_error = NULL, last_sync_log = NULL, updated_at = ? WHERE workspace_id = ? AND slot = ?`,
     )
     .run(now, now, workspaceId, slot);
-  void emitWorkspaceEvent(workspaceId, 'connector.changed', {
+  await emitWorkspaceEvent(workspaceId, 'connector.changed', {
     slot,
     reason: 'sync_started',
   });
@@ -251,7 +251,7 @@ export async function markSyncFinished(
       workspaceId,
       slot,
     );
-  void emitWorkspaceEvent(workspaceId, 'connector.changed', {
+  await emitWorkspaceEvent(workspaceId, 'connector.changed', {
     slot,
     reason: 'sync_finished',
     syncOk: result.ok,

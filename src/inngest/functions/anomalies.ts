@@ -1,16 +1,3 @@
-/**
- * Phase 2.3 — workspace-wide anomaly scan.
- *
- * Runs Mondays at 06:00 (cron `0 6 * * 1`) and on manual
- * `workgraph/anomalies.scan` events. Detects six heuristic kinds
- * across all enabled workspaces and persists results into the
- * `anomalies` table. The seventh (priority_inversion) needs a
- * link-graph traversal so we wire it but make it conservative.
- *
- * The AI per-item enrichment (enrich-rich.ts) flags item-scoped
- * anomalies live during sync. This function adds the workspace-
- * scoped flags that need cross-item context.
- */
 import { v4 as uuid } from 'uuid';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
@@ -76,20 +63,20 @@ async function detectStale(workspaceId: string, projectKey: string): Promise<Ano
   const items = await db
     .prepare(
       `SELECT id, title, updated_at, created_at FROM work_items
-       WHERE source = 'jira'
+       WHERE workspace_id=? AND source = 'jira'
          AND status IN ('active', 'open')
          AND json_extract(metadata, '$.entity_key') = ?
          AND julianday('now') - julianday(COALESCE(updated_at, created_at)) > ?`,
     )
-    .all<{ id: string; title: string; updated_at: string | null; created_at: string }>(projectKey, STALE_DAYS);
+    .all<{ id: string; title: string; updated_at: string | null; created_at: string }>(workspaceId, projectKey, STALE_DAYS);
   if (items.length === 0) return null;
   const totalActiveRow = await db
     .prepare(
       `SELECT COUNT(*) AS c FROM work_items
-       WHERE source='jira' AND status IN ('active','open')
+       WHERE workspace_id=? AND source='jira' AND status IN ('active','open')
          AND json_extract(metadata,'$.entity_key') = ?`,
     )
-    .get<{ c: number }>(projectKey);
+    .get<{ c: number }>(workspaceId, projectKey);
   const totalActive = totalActiveRow?.c ?? 0;
   const ratio = totalActive > 0 ? items.length / totalActive : 0;
   return {
@@ -111,7 +98,7 @@ async function detectChurning(workspaceId: string, projectKey: string): Promise<
               json_extract(metadata, '$.last_commented_at') AS last_at,
               status, updated_at
        FROM work_items
-       WHERE source = 'jira'
+       WHERE workspace_id=? AND source = 'jira'
          AND json_extract(metadata, '$.entity_key') = ?
          AND status IN ('active','open')
          AND CAST(json_extract(metadata, '$.comment_count') AS INTEGER) >= ?`,
@@ -123,7 +110,7 @@ async function detectChurning(workspaceId: string, projectKey: string): Promise<
       last_at: string | null;
       status: string | null;
       updated_at: string | null;
-    }>(projectKey, CHURN_COMMENTS);
+    }>(workspaceId, projectKey, CHURN_COMMENTS);
 
   return rows
     .filter((r) => {
@@ -147,13 +134,13 @@ async function detectOwnerGap(workspaceId: string, projectKey: string): Promise<
   const rows = await db
     .prepare(
       `SELECT id, title, updated_at, created_at FROM work_items
-       WHERE source = 'jira'
+       WHERE workspace_id=? AND source = 'jira'
          AND json_extract(metadata, '$.entity_key') = ?
          AND status IN ('active','open')
          AND (author IS NULL OR author = '')
          AND julianday('now') - julianday(COALESCE(updated_at, created_at)) > ?`,
     )
-    .all<{ id: string; title: string }>(projectKey, OWNER_GAP_DAYS);
+    .all<{ id: string; title: string }>(workspaceId, projectKey, OWNER_GAP_DAYS);
   return rows.slice(0, 20).map((r) => ({
     workspaceId,
     scope: `item:${r.id}`,
@@ -171,7 +158,7 @@ async function detectTicketsWithoutPRs(workspaceId: string, projectKey: string):
       `SELECT wi.id, wi.source_id, wi.title, wi.updated_at,
               EXISTS(SELECT 1 FROM issue_trails t WHERE t.issue_item_id = wi.id) AS has_trail
        FROM work_items wi
-       WHERE wi.source = 'jira'
+       WHERE wi.workspace_id=? AND wi.source = 'jira'
          AND wi.status IN ('done', 'closed', 'resolved')
          AND json_extract(wi.metadata, '$.entity_key') = ?
          AND julianday('now') - julianday(COALESCE(wi.updated_at, wi.created_at)) >= ?`,
@@ -182,7 +169,7 @@ async function detectTicketsWithoutPRs(workspaceId: string, projectKey: string):
       title: string;
       updated_at: string | null;
       has_trail: number;
-    }>(projectKey, TICKET_NO_PR_MIN_AGE_DAYS);
+    }>(workspaceId, projectKey, TICKET_NO_PR_MIN_AGE_DAYS);
 
   const noPr = allClosed.filter((r) => r.has_trail === 0);
   if (allClosed.length < TICKET_NO_PR_MIN_COUNT) return null;
@@ -316,14 +303,14 @@ async function persistAnomalies(found: AnomalyOut[], workspaceId: string): Promi
 export const anomalyScan = inngest.createFunction(
   {
     id: 'anomaly-scan',
-    name: 'Anomaly · weekly scan',
+    name: 'Anomaly · scan changed workspace',
     triggers: [
-      { cron: '0 6 * * 1' }, // Monday 06:00
       { event: 'workgraph/anomalies.scan' },
     ],
   },
-  async ({ step }) => {
-    const workspaces = await step.run('list-workspaces', () => listEnabledWorkspaces());
+  async ({ event, step }) => {
+    await ensureSchemaAsync();
+    const workspaces: string[] = event.data.workspaceId ? [event.data.workspaceId] : await step.run('list-workspaces', () => listEnabledWorkspaces());
     let total = 0;
 
     for (const workspaceId of workspaces) {
@@ -332,9 +319,9 @@ export const anomalyScan = inngest.createFunction(
         const projectRows = await db
           .prepare(
             `SELECT DISTINCT json_extract(metadata, '$.entity_key') AS k
-             FROM work_items WHERE source = 'jira' AND json_extract(metadata, '$.entity_key') IS NOT NULL`,
+             FROM work_items WHERE workspace_id=? AND source = 'jira' AND json_extract(metadata, '$.entity_key') IS NOT NULL`,
           )
-          .all<{ k: string }>();
+          .all<{ k: string }>(workspaceId);
         const projects = projectRows.map((r) => r.k).filter(Boolean);
 
         const found: AnomalyOut[] = [];
@@ -347,7 +334,7 @@ export const anomalyScan = inngest.createFunction(
           if (noPr) found.push(noPr);
         }
         found.push(...(await detectGoalDrift(workspaceId)));
-        found.push(...(await detectOrphanPrBatches(workspaceId)));
+        // Unmatched legacy PRs have no workspace provenance.
 
         await persistAnomalies(found, workspaceId);
         return { workspaceId, count: found.length };

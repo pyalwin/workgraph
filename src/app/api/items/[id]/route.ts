@@ -40,6 +40,7 @@ export async function GET(
     const { id } = await params;
     const db = getLibsqlDb();
 
+    const workspaceId = await getActiveWorkspaceId();
     const itemRaw = await db
       .prepare(
         `SELECT id, source, source_id, item_type, title, body, summary, author, status,
@@ -47,27 +48,14 @@ export async function GET(
                 trace_role, substance, trace_event_at, enriched_at,
                 pr_summary, pr_summary_generated_at,
                 gap_analysis, gap_analysis_generated_at
-         FROM work_items WHERE id = ?`,
+         FROM work_items WHERE id = ? AND workspace_id = ?`,
       )
-      .get<Record<string, unknown>>(id);
+      .get<Record<string, unknown>>(id, workspaceId);
 
     if (!itemRaw) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
     }
 
-    // Verify the item's source is configured in the active workspace.
-    // If not, we hide its existence (404) — users in workspace A must not
-    // be able to inspect items belonging to a connector configured only
-    // in workspace B.
-    const workspaceId = await getActiveWorkspaceId();
-    const visible = await db
-      .prepare(
-        'SELECT 1 AS hit FROM workspace_connector_configs WHERE workspace_id = ? AND source = ? LIMIT 1',
-      )
-      .get<{ hit: number }>(workspaceId, itemRaw.source as string);
-    if (!visible) {
-      return NextResponse.json({ error: 'Not found' }, { status: 404 });
-    }
     // gap_analysis is stored as a JSON string; parse it once here so the
     // drawer can render shipped/missing arrays without parsing client-side.
     const item = {
@@ -109,10 +97,10 @@ export async function GET(
                wi.status, wi.url, wi.created_at
         FROM ranked r
         JOIN work_items wi ON wi.id = r.linked_item_id
-        WHERE r.rn = 1
+        WHERE r.rn = 1 AND wi.workspace_id = ?
         ORDER BY wi.created_at ASC`,
       )
-      .all<LinkedItemRow>(id, id, id);
+      .all<LinkedItemRow>(id, id, id, workspaceId);
 
     // Goal tags — scope goals to the active workspace so a tag id collision
     // can't surface another workspace's goal name on this item.
@@ -186,11 +174,11 @@ export async function GET(
       .prepare(
         `SELECT id, kind, severity, explanation, detected_at
          FROM anomalies
-         WHERE scope = ? AND resolved_at IS NULL AND dismissed_by_user = 0
+         WHERE workspace_id = ? AND scope = ? AND resolved_at IS NULL AND dismissed_by_user = 0
            AND kind IN ('impl_drift', 'incomplete_impl', 'unmerged_long')
          ORDER BY severity DESC`,
       )
-      .all(`item:${id}`);
+      .all(workspaceId, `item:${id}`);
 
     return NextResponse.json({
       item,

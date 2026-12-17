@@ -1,3 +1,4 @@
+import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getConnectorConfig, upsertConnectorConfig } from '@/lib/connectors/config-store';
@@ -21,6 +22,8 @@ export async function POST(
   try {
     await ensureSchemaAsync();
     const { id: workspaceId, slot } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const decodedSlot = decodeURIComponent(slot);
     const url = new URL(req.url);
     const listFromQuery = url.searchParams.get('list');

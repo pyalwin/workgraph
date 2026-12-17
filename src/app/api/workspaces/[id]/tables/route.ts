@@ -1,9 +1,9 @@
+import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { ensureCustomTable } from '@/lib/custom-tables';
 import {
   addCustomTableToWorkspace,
-  seedWorkspaceConfig,
   type CustomTableColumn,
   type CustomTableColumnType,
   type CustomTableConfig,
@@ -34,8 +34,9 @@ export async function POST(
 ) {
   try {
     await ensureSchemaAsync();
-    await seedWorkspaceConfig();
     const { id: workspaceId } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const body = await req.json();
 
     const tableId = String(body.id || '').trim().toLowerCase();

@@ -1,0 +1,24 @@
+# Rule 101 — Everything in Workgraph must be event driven
+
+An idle workspace has no scheduled scan, app-server stream, queue check or model request. A connected Google watch has one known renewal deadline. Network connections to the realtime provider have their own transport overhead.
+
+| Trigger | Work and stopping condition |
+| --- | --- |
+| Google consent | Queue one registration for the connection generation. Roll back the local connection if enqueue fails. |
+| Successful watch registration | Request a snapshot and sleep durably until the renewal margin. Stop on a missing connection, changed owner, disabled workspace or superseded deadline. |
+| Valid Google push | Deliver a stable event ID, debounce per generation, compare the snapshot digest and apply spending limits before AI generation. |
+| Sync command or connector event | Run the requested sync. Changed Jira records fan out anomaly checks. A manual bulk event can still request a full sweep. |
+| Changed records or new notes | Index pending records for that workspace. A full batch can trigger a continuation. No automatic scan of idle workspaces. |
+| Explicit unmatched PR matching event | Legacy single-tenant operation only. Unmatched PRs lack reliable ownership. Keep this operation out of hosted user actions. |
+| Workspace mutation | Send a typed invalidation over Inngest Realtime. The browser reads authenticated snapshots, including job deltas by sequence. Focus and reconnect provide catch-up opportunities. Delivery is best effort. |
+| Legacy operator command | Confirm pairing interactively. Each run drains eligible jobs and exits on empty. Service restart loops are disabled. Deferred work requires another invocation. |
+
+## Rollout
+
+1. Back up the database. The schema adds nullable workspace ownership. Reconcile historical rows against trusted import records before exposing them. Never infer ownership from connector type or the first user. Old databases with a unique constraint on source and source ID require a data-preserving table migration before two tenants can import the same external ID. Test upgrades on a copy. Review all legacy project, graph and reporting queries before a shared production launch.
+2. Remove existing legacy services with `workgraph service uninstall` before upgrading. Old job clients are rejected. Hosted chat and MCP expose scoped item tools. Configure Inngest signing and event keys. Follow [Google push setup](google-push.md). Reconnect existing pilot connections to start their watch chain.
+3. Run `npm run test:hosted`, agent type checking and the production build. The static check catches common schedule and polling patterns. Inspect any new timer, background callback, third-party scheduler and self-triggered workflow manually.
+4. Sync the deployed Inngest registry. Check for obsolete Vercel, provider and external schedules. Verify a real push, duplicate, delivery failure, disconnect and old renewal. Test workspace visibility and job events in separate signed-in browsers.
+5. Compare equivalent idle and active traffic windows in Vercel. Separate function invocations, active CPU, provisioned memory duration, database reads, Inngest operations and model tokens. During an idle window with no due watch renewals expect zero repeating application requests. Repeat with a dashboard open and verify that an actual change refreshes it. Record any missed event and replay it explicitly.
+
+An event-driven design trades periodic recovery for explicit replay. A provider outage, failed publish or exhausted retry may leave a stale view. Non-Google integrations without provider events require an explicit sync. The old weekly checks no longer update age-based flags solely because time passed.

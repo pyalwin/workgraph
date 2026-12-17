@@ -31,6 +31,15 @@ test('fresh install, cold restart and agent ownership', async (t) => {
   assert.equal(await ownedWorkspaceId('unknown'), null);
   const req = new NextRequest('https://example.org', { headers: { authorization: 'Bearer test-token' } });
   assert.equal((await verifyAgentToken(req))?.workspaceId, 'alpha');
+  const {POST} = await import('../src/app/api/agent/jobs/poll/route');
+  const claim = (body: object) => POST(new NextRequest('https://example.org', {
+    method: 'POST', headers: {authorization: 'Bearer test-token'}, body: JSON.stringify(body),
+  }));
+  assert.equal((await claim({wait_ms: 25000})).status, 403);
+  assert.equal((await (await claim({mode:'on-demand'})).json()).job.id, 'job');
+  const before = execute.mock.callCount();
+  assert.equal((await (await claim({mode:'on-demand'})).json()).job, null);
+  assert.equal(execute.mock.callCount() - before, 2); // Verify identity, then one queue read.
   await db.exec("UPDATE workspace_config SET enabled=0 WHERE id='alpha'");
   assert.equal(await verifyAgentToken(req), null);
   assert.equal(await ownedWorkspaceId('alice'), null);

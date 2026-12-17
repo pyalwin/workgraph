@@ -1,3 +1,4 @@
+import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getConnectorConfig } from '@/lib/connectors/config-store';
@@ -12,6 +13,8 @@ export async function GET(
   try {
     await ensureSchemaAsync();
     const { id: workspaceId, slot } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const decodedSlot = decodeURIComponent(slot);
     const cfg = await getConnectorConfig(workspaceId, decodedSlot);
     if (!cfg) return NextResponse.json({ ok: false, error: 'Unknown connector' }, { status: 404 });
@@ -29,10 +32,12 @@ export async function DELETE(
   try {
     await ensureSchemaAsync();
     const { id: workspaceId, slot } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const decodedSlot = decodeURIComponent(slot);
     const cfg = await getConnectorConfig(workspaceId, decodedSlot);
     if (!cfg) return NextResponse.json({ ok: false, error: 'Unknown connector' }, { status: 404 });
-    const result = await cleanupSourceData(cfg.source);
+    const result = await cleanupSourceData(cfg.source, workspaceId);
     return NextResponse.json({ ok: true, result });
   } catch (error: any) {
     return NextResponse.json({ ok: false, error: error.message }, { status: 500 });

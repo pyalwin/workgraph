@@ -1,3 +1,4 @@
+import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { createLinksForAll } from '@/lib/crossref';
@@ -17,9 +18,12 @@ export const dynamic = 'force-dynamic';
  *
  * Returns counts so the UI can show progress.
  */
-export async function POST(req: Request) {
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureSchemaAsync();
+    const { id: workspaceId } = await params;
+    const denied = await checkWorkspaceAccess(workspaceId);
+    if (denied) return denied;
     const url = new URL(req.url);
     const mode = url.searchParams.get('mode') === 'full' ? 'full' : 'incremental';
     const db = getLibsqlDb();
@@ -30,18 +34,18 @@ export async function POST(req: Request) {
       await db
         .prepare(
           `DELETE FROM item_links_chunks WHERE link_id IN (
-             SELECT id FROM links WHERE link_type IN ('mentions','references','discusses','executes','related_code')
+             SELECT id FROM links WHERE source_item_id IN (SELECT id FROM work_items WHERE workspace_id=?) AND link_type IN ('mentions','references','discusses','executes','related_code')
            )`,
         )
-        .run();
+        .run(workspaceId);
       const r = await db
         .prepare(
-          "DELETE FROM links WHERE link_type IN ('mentions','references','discusses','executes','related_code')",
+          "DELETE FROM links WHERE source_item_id IN (SELECT id FROM work_items WHERE workspace_id=?) AND link_type IN ('mentions','references','discusses','executes','related_code')",
         )
-        .run();
+        .run(workspaceId);
       console.error(`[crossref full] cleared ${r.changes} soft links`);
 
-      const result = await createLinksForAll({});
+      const result = await createLinksForAll({ workspaceId });
       return NextResponse.json({ ok: true, mode, ...result });
     }
 
@@ -49,9 +53,9 @@ export async function POST(req: Request) {
     const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
     const candidates = await db
       .prepare(
-        'SELECT id FROM work_items WHERE synced_at >= ? OR enriched_at IS NULL ORDER BY synced_at DESC LIMIT 1000',
+        'SELECT id FROM work_items WHERE workspace_id=? AND (synced_at >= ? OR enriched_at IS NULL) ORDER BY synced_at DESC LIMIT 1000',
       )
-      .all<{ id: string }>(cutoff);
+      .all<{ id: string }>(workspaceId, cutoff);
 
     const { createLinksForItem } = await import('@/lib/crossref');
     let totalLinks = 0;
