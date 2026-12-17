@@ -1,3 +1,4 @@
+import {deliveryGate} from '../src/lib/briefing/delivery';
 import {readBriefing} from '../src/lib/briefing/view';
 import { MockLanguageModelV3 } from 'ai/test';
 import { getMonthlyUsage } from '../src/lib/ai/usage-store';
@@ -79,18 +80,39 @@ test('Google briefing lifecycle with isolated test data', async t => {
   await refresh();
   assert.equal(calls, 1);
   assert.ok(calendar);
-  const push = (token: string) => POST(new Request('https://test.example/api/google/push', {
+  const push = (token: string, seq = '123', state = 'exists') => POST(new Request('https://test.example/api/google/push', {
     method: 'POST', headers: {
       'x-goog-channel-id': calendar!.id, 'x-goog-resource-id': 'calendar',
-      'x-goog-channel-token': token, 'x-goog-message-number': '123',
+      'x-goog-channel-token': token, 'x-goog-message-number': seq, 'x-goog-resource-state': state,
     },
   }));
   assert.equal((await POST(new Request('https://test.example/api/google/push'))).status, 401);
   await push('wrong');
   assert.equal(sent, 1);
+  const lookup = t.mock.method(db.raw,'execute');
+  assert.equal((await push(calendar.token,'1','sync')).status,204);
+  assert.equal(lookup.mock.callCount(),0);
+  const burst = await Promise.all(Array.from({length:100},()=>push(calendar!.token)));
+  assert.ok(burst.every(r=>r.status===204));
   await push(calendar.token);
-  await push(calendar.token);
+  assert.equal(lookup.mock.callCount(),1);
+  assert.equal(sent,2);
   assert.equal(deliveries.size, 2);
+  queueDown = true;
+  const failedBurst = await Promise.all([push(calendar.token,'124'),push(calendar.token,'124')]);
+  assert.ok(failedBurst.every(r=>r.status===503));
+  assert.equal(lookup.mock.callCount(),2);
+  queueDown = false;
+  assert.equal((await push(calendar.token,'124')).status,204);
+  assert.equal(lookup.mock.callCount(),3);
+  assert.equal(sent,3);
+  // A syntactically valid but unrelated secret must miss the accepted cache.
+  const otherToken = (calendar.token[0] === 'f' ? '0' : 'f') + calendar.token.slice(1);
+  await push(otherToken);
+  await push(otherToken);
+  assert.equal(lookup.mock.callCount(),5);
+  assert.equal(sent,3);
+  lookup.mock.restore();
   const gmail = async (email: string, subscription: string, audience = 'https://test.example/api/google/push') => {
     const jwt = await new SignJWT({ email, email_verified: true })
       .setProtectedHeader({ alg: 'RS256', kid: 'fixture' }).setAudience(audience)
@@ -105,7 +127,9 @@ test('Google briefing lifecycle with isolated test data', async t => {
   assert.equal((await gmail('test', 'other')).status, 403);
   assert.equal((await gmail('test', 'test', 'wrong')).status, 401);
   assert.equal((await gmail('test', 'test')).status, 204);
-  assert.equal(deliveries.size, 3);
+  assert.equal((await gmail('test', 'test')).status, 204);
+  assert.equal(sent,4);
+  assert.equal(deliveries.size, 4);
   snippet = 'Updated';
   await refresh();
   assert.equal(calls, 2);
@@ -156,7 +180,7 @@ test('Google briefing lifecycle with isolated test data', async t => {
   assert.equal(stops, 0);
   await disconnect('a', 'alice');
   assert.equal(stops, 2);
-  await push(calendar.token);
+  await push(calendar.token, '125');
   assert.equal(sent, 6);
   assert.equal(await db.prepare('SELECT * FROM google_briefings').get(), undefined);
   assert.deepEqual(await summarize('a', []), []);
@@ -185,4 +209,21 @@ test('Google briefing lifecycle with isolated test data', async t => {
   process.env.WORKGRAPH_FREE_LIMIT_TOTAL = '1';
   await assert.rejects(summarize('b', sources, model), /monthly call limit/);
   assert.equal(model.doGenerateCalls.length, 1);
+});
+
+test('delivery cache expires, evicts and never remembers missing bindings', async () => {
+  let now = 1000;
+  const deliver = deliveryGate(2, 100, () => now);
+  let count = 0;
+  const submit = async () => { count++; return true; };
+  await deliver('a',async () => false);
+  await deliver('a',submit);
+  await deliver('a',submit);
+  assert.equal(count,1);
+  now += 100;
+  await deliver('a',submit);
+  await deliver('b',submit);
+  await deliver('c',submit);
+  await deliver('a',submit);
+  assert.equal(count,5);
 });

@@ -7,7 +7,7 @@ An idle workspace has no scheduled scan, app-server stream, queue check or model
 | Google consent | Queue one registration for the connection generation. Roll back the local connection if enqueue fails. |
 | Successful watch registration | Request a snapshot and sleep durably until the renewal margin. Stop on a missing connection, changed owner, disabled workspace or superseded deadline. |
 | User selects Refresh briefing | Atomically claim a five-minute cooldown on the owned connection. Queue one snapshot through the existing Google event path. Release the claim if enqueue fails. Never schedule a follow-up poll. |
-| Valid Google push | Deliver a stable event ID, debounce per generation, compare the snapshot digest and apply spending limits before AI generation. |
+| Valid Google push | Share concurrent identical deliveries within an instance, deliver a stable event ID, debounce per generation, compare the snapshot digest and apply spending limits before AI generation. |
 | Sync command or connector event | Run the requested sync. Changed Jira records fan out anomaly checks. A manual bulk event can still request a full sweep. |
 | Changed records or new notes | Index pending records for that workspace. A full batch can trigger a continuation. No automatic scan of idle workspaces. |
 | Explicit unmatched PR matching event | Legacy single-tenant operation only. Unmatched PRs lack reliable ownership. Keep this operation out of hosted user actions. |
@@ -53,3 +53,7 @@ The activity and Jira indexes supply rows in display order. A partial action ind
 Before routing traffic to a new release, back up the database and run `npx tsx scripts/prepare-schema.ts` with the target DATABASE_URL and any required Turso credentials in the environment. This applies pending schema updates, including index creation. Test on a staging copy first. On large installations, allow for write locks and extra disk space during index creation. If skipped, the first schema initialization can perform that work in a request. No recurring job is required.
 
 Two paired local runs against revision `c651924` reversed the order of the two builds. Median loader times were 275.3 vs 7.1 ms and 253.5 vs 6.7 ms. The database grew from 16,875,520 to 21,565,440 bytes (+27.8%). Fixture insertion took 271–375 ms before and 322–407 ms after. The fixture contains short synthetic titles and two tenants. Benchmark a copy of realistic data before estimating hosting savings.
+
+### Verify webhook retries
+
+The Google fixture in `npm run test:hosted` submits 100 simultaneous copies of a Calendar notification and a sequential replay to a single process. It expects one binding lookup and one queue submission. It also tests shared failure, recovery, cache expiry, token isolation, missing bindings and separate sequence numbers. This optimization reduces downstream requests. Each provider HTTP delivery still reaches the application. Compare actual Vercel function invocation counts and compute separately before drawing conclusions about billing.

@@ -1,9 +1,11 @@
+import { deliveryGate } from '@/lib/briefing/delivery';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { briefingEnabled, hash, mailboxHash, pushUrl } from '@/lib/briefing/config';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import { enqueue } from '@/lib/briefing/service';
 
+const deliver = deliveryGate();
 const keys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 const reply = (status: number) => new Response(null, { status });
 
@@ -11,18 +13,19 @@ export async function POST(request: Request) {
   if (!briefingEnabled()) return reply(404);
   const headers = request.headers;
   const channel = headers.get('x-goog-channel-id');
-  let binding: { generation: string } | undefined;
+  let lookup: string;
+  let args: string[];
   let delivery: string;
   if (channel) {
     const secret = headers.get('x-goog-channel-token');
     const resource = headers.get('x-goog-resource-id');
     const seq = headers.get('x-goog-message-number');
     if (!secret || !/^[0-9a-f]{64}$/.test(secret) || !resource || !seq || !/^\d+$/.test(seq)) return reply(400);
-    await ensureSchemaAsync();
-    binding = await getLibsqlDb().prepare(
-      'SELECT generation FROM google_briefings WHERE channel=? AND channel_secret=? AND resource=?',
-    ).get(channel, hash(secret), resource);
+    // Registration already requests a snapshot. The sync handshake never
+    // authorizes work or returns information about a connection.
     if (headers.get('x-goog-resource-state') === 'sync') return reply(204);
+    lookup = 'SELECT generation FROM google_briefings WHERE channel=? AND channel_secret=? AND resource=?';
+    args = [channel, hash(secret), resource];
     delivery = 'calendar:' + channel + ':' + seq;
   } else {
     const auth = headers.get('authorization');
@@ -48,11 +51,22 @@ export async function POST(request: Request) {
     } catch {
       return reply(400);
     }
-    await ensureSchemaAsync();
-    binding = await getLibsqlDb().prepare('SELECT generation FROM google_briefings WHERE mailbox_hash=?').get(key);
+    lookup = 'SELECT generation FROM google_briefings WHERE mailbox_hash=?';
+    args = [key];
   }
-  if (binding) {
-    try { await enqueue(binding.generation, delivery); } catch { return reply(503); }
+  // Include the complete binding in the key. Calendar message numbers are
+  // channel-local, and invalid tokens must never share an authorized result.
+  const fingerprint = hash(JSON.stringify([delivery, ...args]));
+  try {
+    await deliver(fingerprint, async () => {
+      await ensureSchemaAsync();
+      const binding = await getLibsqlDb().prepare(lookup).get<{generation:string}>(...args);
+      if (!binding) return false;
+      await enqueue(binding.generation, delivery);
+      return true;
+    });
+    return reply(204);
+  } catch {
+    return reply(503);
   }
-  return reply(204);
 }
