@@ -10,6 +10,7 @@ test('Rule 101 prevents recurring schedules and polling in application code', ()
       if (!/\.[jt]sx?$/.test(path)) continue;
       const file = join(root,path);
       const code = readFileSync(file,'utf8');
+      if (file.includes("src/app/api/") && code.includes("seedWorkspaceConfig(")) violations.push(file);
       if (/\bsetInterval\s*\(|\bcron\s*:|\b(?:refreshInterval|refetchInterval|pollInterval)\s*:|\.cron\s*\(/.test(code)) violations.push(file);
       if (/api\/.*(?:events|jobs\/poll)\/route\.ts$/.test(file) && /\bwhile\s*\(|\bsetTimeout\s*\(|new ReadableStream/.test(code)) violations.push(file);
     }

@@ -448,7 +448,7 @@ export async function listWorkspaceConfigs(): Promise<WorkspaceConfig[]> {
   return rows.map((row) => {
     try {
       const parsed = JSON.parse(row.config) as Partial<WorkspaceConfig>;
-      const cfg = mergeWorkspaceConfig({ ...parsed, enabled: row.enabled === 1 });
+      const cfg = mergeWorkspaceConfig({ ...parsed, id: row.id, enabled: row.enabled === 1 });
       cache.set(row.id, cfg);
       return cfg;
     } catch {
@@ -471,7 +471,7 @@ export async function listWorkspaceConfigsForUser(authUserId: string): Promise<W
   return rows.map((row) => {
     try {
       const parsed = JSON.parse(row.config) as Partial<WorkspaceConfig>;
-      const cfg = mergeWorkspaceConfig({ ...parsed, enabled: row.enabled === 1 });
+      const cfg = mergeWorkspaceConfig({ ...parsed, id: row.id, enabled: row.enabled === 1 });
       cache.set(row.id, cfg);
       return cfg;
     } catch {
@@ -695,7 +695,10 @@ export async function deleteWorkspaceConfig(id: string): Promise<void> {
     .get<{ id: string }>(id);
   if (!existing) throw new Error(`Workspace not found: ${id}`);
 
-  await db.prepare('DELETE FROM workspace_config WHERE id = ?').run(id);
+  await db.raw.batch([
+    { sql: 'DELETE FROM sync_config WHERE id = ?', args: [id] },
+    { sql: 'DELETE FROM workspace_config WHERE id = ?', args: [id] },
+  ], 'write');
   cache.delete(id);
 }
 
@@ -739,4 +742,50 @@ export function relationForLifecycleStage(stage: string | null | undefined): str
   const config = getWorkspaceConfigCached();
   const hit = config.lifecycle.stages.find((s) => s.id === normalized);
   return hit?.relation ?? normalized;
+}
+
+export async function readWorkspaceSettings(workspaceId: string) {
+  await ensureInit();
+  const [settings, goals] = await getLibsqlDb().raw.batch([
+    {
+      sql: `SELECT w.config AS workspace, s.config AS sync FROM workspace_config w
+        LEFT JOIN sync_config s ON s.id=w.id WHERE w.id=? AND w.enabled=1`,
+      args: [workspaceId],
+    },
+    {
+      sql: 'SELECT id, name, description, keywords, status, sort_order FROM goals WHERE workspace_id=? ORDER BY sort_order',
+      args: [workspaceId],
+    },
+  ], 'read');
+  const row = settings.rows[0];
+  if (!row) throw new Error('Workspace unavailable');
+  const workspaceConfig = mergeWorkspaceConfig({...JSON.parse(String(row.workspace)), id: workspaceId, enabled: true});
+  return {config: JSON.parse(String(row.sync ?? '{}')), goals: goals.rows, workspaceConfig};
+}
+
+export async function updateWorkspaceSettings(
+  workspaceId: string,
+  body: {config?: object; workspaceConfig?: Partial<WorkspaceConfig>},
+) {
+  await ensureInit();
+  const changes = [];
+  if (body.config) {
+    changes.push({
+      sql: `INSERT INTO sync_config (id, config) VALUES (?, ?)
+        ON CONFLICT(id) DO UPDATE SET config=excluded.config, updated_at=datetime('now')
+        WHERE config <> excluded.config`,
+      args: [workspaceId, JSON.stringify(body.config)],
+    });
+  }
+  if (body.workspaceConfig) {
+    const config = JSON.stringify({...body.workspaceConfig, id: workspaceId, enabled: true});
+    changes.push({
+      sql: "UPDATE workspace_config SET config=?, updated_at=datetime('now') WHERE id=? AND config<>?",
+      args: [config, workspaceId, config],
+    });
+  }
+  if (!changes.length) return 0;
+  const results = await getLibsqlDb().raw.batch(changes, 'write');
+  if (body.workspaceConfig) cache.delete(workspaceId);
+  return results.reduce((total, r) => total + r.rowsAffected, 0);
 }

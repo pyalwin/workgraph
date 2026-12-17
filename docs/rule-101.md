@@ -22,3 +22,17 @@ An idle workspace has no scheduled scan, app-server stream, queue check or model
 5. Compare equivalent idle and active traffic windows in Vercel. Separate function invocations, active CPU, provisioned memory duration, database reads, Inngest operations and model tokens. During an idle window with no due watch renewals expect zero repeating application requests. Repeat with a dashboard open and verify that an actual change refreshes it. Record any missed event and replay it explicitly.
 
 An event-driven design trades periodic recovery for explicit replay. A provider outage, failed publish or exhausted retry may leave a stale view. Non-Google integrations without provider events require an explicit sync. The old weekly checks no longer update age-based flags solely because time passed.
+
+## Upgrade an existing SQLite export
+
+Use Node 24 and a consistent offline export from before cutover. Keep the original backup. The command reads the input and writes a new file with private permissions. It refuses an existing destination.
+
+```sh
+node scripts/upgrade-items.mjs workgraph-export.db workgraph-upgraded.db
+```
+
+The tool replaces the historical table constraint on `(source, source_id)` with uniqueness on `(workspace_id, source, source_id)`. It checks row counts, database integrity and foreign keys. It preserves existing ownership and reports unassigned items. It runs only when explicitly invoked. No schema rebuild runs inside a web request.
+
+Test the copy in an isolated staging instance. Match every historical row to verified import provenance before assigning it to an owner. Keep ambiguous rows quarantined. Validate dependent settings, tags, reports and search against two signed-in accounts before switching traffic. Sync configuration now uses the workspace ID as its key. Review any global `default` settings separately. Leave existing production data untouched until verification is complete. For Turso use an offline SQLite export and restore into a separate database. The script cannot migrate an active remote URL.
+
+Workspace setup remains available through the explicit database initialization command. Application requests never seed the default workspace. Settings reads use a single batch after authorization. A repeated settings update skips identical stored JSON.

@@ -1,3 +1,4 @@
+import {readWorkspaceSettings, updateWorkspaceSettings, listWorkspaceConfigsForUser} from '../src/lib/workspace-config';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
@@ -12,6 +13,19 @@ test('changes, indexing, reads and deletion are isolated for identical source ID
   await ensureSchemaAsync();
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
+  await db.exec("INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob')");
+  const settings = {config:{source:'gmail'},workspaceConfig:{id:'b',name:'Private'}};
+  assert.equal(await updateWorkspaceSettings('a',settings),2);
+  assert.equal(await updateWorkspaceSettings('a',settings),0);
+  const before = await db.prepare('SELECT total_changes() AS n').get();
+  const batch = t.mock.method(db.raw,'batch');
+  const a = await readWorkspaceSettings('a');
+  assert.equal(batch.mock.callCount(),1);
+  assert.equal(a.workspaceConfig.id,'a');
+  assert.equal(a.config.source,'gmail');
+  assert.deepEqual((await readWorkspaceSettings('b')).config,{});
+  assert.equal((await listWorkspaceConfigsForUser('bob'))[0].id,'b');
+  assert.deepEqual(await db.prepare('SELECT total_changes() AS n').get(),before);
   const item = {source:'gmail', source_id:'1', item_type:'email', title:'original', body:'Example content '.repeat(30),
     status:null, author:null, priority:null, url:null, metadata:null, created_at:new Date().toISOString(), updated_at:null};
   for (const id of ['a','b']) {

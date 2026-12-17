@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
-import { getUserWorkspaceId } from '@/lib/active-workspace';
-import { seedWorkspaceConfig } from '@/lib/workspace-config';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,12 +14,11 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     await ensureSchemaAsync();
-    await seedWorkspaceConfig();
 
     const { user } = await withAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const workspaceId = await getUserWorkspaceId();
+    const workspaceId = await ownedWorkspaceId(user.id);
     return NextResponse.json({
       workspaceId,
       hasWorkspace: workspaceId !== null,

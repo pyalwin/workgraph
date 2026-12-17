@@ -5,7 +5,6 @@ import {
   deleteWorkspaceConfig,
   getWorkspaceOwner,
   listWorkspaceConfigsForUser,
-  seedWorkspaceConfig,
   setWorkspaceEnabled,
 } from '@/lib/workspace-config';
 
@@ -33,7 +32,6 @@ export async function PATCH(
 ) {
   try {
     await ensureSchemaAsync();
-    await seedWorkspaceConfig();
     const { id: workspaceId } = await params;
 
     const auth = await authorize(workspaceId);
@@ -58,7 +56,6 @@ export async function DELETE(
 ) {
   try {
     await ensureSchemaAsync();
-    await seedWorkspaceConfig();
     const { id: workspaceId } = await params;
 
     const auth = await authorize(workspaceId);

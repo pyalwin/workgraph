@@ -1,7 +1,7 @@
 import { ensureSchemaAsync } from '../db/init-schema-async';
 import { getLibsqlDb } from '../db/libsql';
 import { runPrompt } from '../ai/runner';
-import { getWorkspaceConfigCached, seedWorkspaceConfig } from '../workspace-config';
+import { getWorkspaceConfig, getWorkspaceConfigCached } from '../workspace-config';
 
 export type TraceRole = string | null;
 
@@ -36,7 +36,7 @@ async function ensureInit(): Promise<void> {
 
 async function buildSystemPrompt(workspaceId: string): Promise<string> {
   const db = getLibsqlDb();
-  const config = getWorkspaceConfigCached();
+  const config = await getWorkspaceConfig(workspaceId);
   const goals = await db
     .prepare(
       "SELECT id, name, description FROM goals WHERE workspace_id = ? AND status = 'active' ORDER BY sort_order",
@@ -88,6 +88,7 @@ Return ONLY valid JSON, no markdown fences, no explanation.`;
 }
 
 async function callHaiku(
+  workspaceId: string,
   systemPrompt: string,
   title: string,
   source: string,
@@ -118,7 +119,7 @@ async function callHaiku(
     if (!jsonMatch) return null;
 
     const parsed = JSON.parse(jsonMatch[0]);
-    const allowedTraceRoles = getWorkspaceConfigCached().lifecycle.stages.map((s) => s.id);
+    const allowedTraceRoles = getWorkspaceConfigCached(workspaceId).lifecycle.stages.map((s) => s.id);
 
     const traceRole = normalizeEnum<string>(parsed.trace_role, allowedTraceRoles);
     const substance = normalizeEnum<Exclude<Substance, null>>(parsed.substance, SUBSTANCES);
@@ -243,7 +244,7 @@ export async function enrichItem(workspaceId: string, itemId: string, systemProm
     .get(itemId, workspaceId)) as any;
   if (!item) return false;
 
-  const result = await callHaiku(systemPrompt, item.title, item.source, item.item_type, item.body);
+  const result = await callHaiku(workspaceId, systemPrompt, item.title, item.source, item.item_type, item.body);
   if (!result) return false;
 
   const traceEventAt = computeTraceEventAt(item);
@@ -267,7 +268,6 @@ export async function enrichAll(
   options: { workspaceId?: string; limit?: number; force?: boolean; concurrency?: number } = {},
 ): Promise<{ enriched: number; failed: number; total: number }> {
   await ensureInit();
-  await seedWorkspaceConfig();
   const db = getLibsqlDb();
 
   // Default to 'default' workspace when not provided — preserves the prior

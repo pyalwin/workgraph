@@ -24,7 +24,7 @@ import { z } from 'zod';
 import { ensureSchemaAsync } from '../db/init-schema-async';
 import { getLibsqlDb } from '../db/libsql';
 import { getModel } from '../ai';
-import { getWorkspaceConfigCached, seedWorkspaceConfig, type OntologyEntityType } from '../workspace-config';
+import { getWorkspaceConfigCached, type OntologyEntityType } from '../workspace-config';
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
@@ -344,7 +344,6 @@ export async function extractAllEntities(options: {
   concurrency?: number;
 } = {}): Promise<{ processed: number; mentions: number; failed: number }> {
   await ensureInit();
-  await seedWorkspaceConfig();
   const db = getLibsqlDb();
   // Default to 'default' for legacy CLI scripts that don't carry workspace
   // context. Inngest paths thread the explicit workspace through.

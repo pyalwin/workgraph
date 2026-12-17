@@ -5,7 +5,6 @@ import { userHasWorkspace } from '@/lib/active-workspace';
 import {
   createWorkspaceConfig,
   listWorkspaceConfigsForUser,
-  seedWorkspaceConfig,
 } from '@/lib/workspace-config';
 
 export const dynamic = 'force-dynamic';
@@ -13,7 +12,6 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     await ensureSchemaAsync();
-    await seedWorkspaceConfig();
     const { user } = await withAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
@@ -30,7 +28,6 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     await ensureSchemaAsync();
-    await seedWorkspaceConfig();
 
     const { user } = await withAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

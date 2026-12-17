@@ -100,6 +100,10 @@ export async function deleteUserAccount(authUserId: string): Promise<AccountDele
     // item_tags before tags. Anything not FK-linked is independent.
     const cascadeStmts: Array<{ sql: string; args: unknown[] }> = [
       {
+        sql: `DELETE FROM sync_config WHERE id IN (${placeholders})`,
+        args: workspaceIds,
+      },
+      {
         sql: `DELETE FROM oauth_tokens WHERE workspace_id IN (${placeholders})`,
         args: workspaceIds,
       },
