@@ -1,14 +1,4 @@
-/**
- * Phase 1.4 follow-up — durable background regeneration for project AI summaries.
- *
- * The project page used to fire-and-forget the AI call via `void promise()`.
- * Next.js may end the request handler before the promise resolves, killing
- * the AI call mid-flight. Result: "Generating summary…" forever.
- *
- * Fix: dispatch a `workgraph/project-summary.regen` event from the page,
- * let Inngest run the AI call durably (with retries on failure), and write
- * the cache when done. Next page load reads the fresh value.
- */
+// Regeneration follows a project change or an explicit refresh.
 import { generateAndStore } from '@/lib/project-summary';
 import { inngest } from '../client';
 

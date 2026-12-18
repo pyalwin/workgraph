@@ -968,11 +968,11 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '006-custom-rows';
+    const version = '007-manual-sync';
     let previous: string | undefined;
     try {
       const applied = await db.prepare(
-        "SELECT version FROM workgraph_migrations WHERE version IN (?, '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
+        "SELECT version FROM workgraph_migrations WHERE version IN (?, '006-custom-rows', '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
       ).get<{version: string}>(version);
       if (applied?.version === version) return;
       previous = applied?.version;
@@ -1008,6 +1008,14 @@ export async function ensureSchemaAsync(): Promise<void> {
       // Older versions also set checked_at on failure. Only ready rows are reliable.
       await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
     }
+    // One bounded manual run per owner. Expiration is checked on demand.
+    await db.raw.execute(`CREATE TABLE IF NOT EXISTS workspace_sync_runs (
+      workspace_id TEXT PRIMARY KEY REFERENCES workspace_config(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL, started_at INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending','complete','failed')),
+      item_ids TEXT NOT NULL CHECK(json_valid(item_ids) AND json_array_length(item_ids)<=10),
+      enriched INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID`);
     // Legacy custom tables have no reliable owner. Keep them untouched.
     await db.raw.batch([
       `CREATE TABLE IF NOT EXISTS custom_rows (

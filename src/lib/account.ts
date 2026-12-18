@@ -39,7 +39,7 @@ export async function deleteUserAccount(authUserId: string): Promise<AccountDele
     `DELETE FROM job_events WHERE job_id IN (SELECT id FROM agent_jobs WHERE ${scope})`,
     ...[
       'google_briefings', 'briefing_budget', 'oauth_state', 'oauth_tokens',
-      'workspace_connector_configs', 'workspace_agents', 'anomalies', 'pipeline_links', 'scoped_pipeline_links', 'custom_rows',
+      'workspace_sync_runs', 'workspace_connector_configs', 'workspace_agents', 'anomalies', 'pipeline_links', 'scoped_pipeline_links', 'custom_rows',
       'project_backlog_items', 'goals', 'chat_threads', 'tags', 'entities',
       'workspace_user_aliases', 'workspace_ai_usage', 'workspace_events', 'agent_pairing',
       'agent_jobs', 'agents', 'almanac_docs', 'project_github_configs', 'project_connectors',

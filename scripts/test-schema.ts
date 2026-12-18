@@ -55,6 +55,15 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
       }
     }
   }
+  await db.exec(`DROP TABLE workspace_sync_runs;
+    DELETE FROM workgraph_migrations;
+    INSERT INTO workgraph_migrations(version) VALUES ('006-custom-rows');
+    INSERT INTO workspace_config(id,auth_user_id) VALUES ('pilot','owner');`);
+  _resetSchemaInitForTests();
+  await ensureSchemaAsync();
+  assert.deepEqual(await catalog(),schema);
+  assert.deepEqual(await db.prepare("SELECT id FROM workspace_config WHERE auth_user_id='owner'").all(),[{id:'pilot'}]);
+  assert.deepEqual(await db.prepare('SELECT * FROM workspace_sync_runs').all(),[]);
   // Exercise the previous release path with legacy rows that cannot be safely attributed.
   await db.exec(`DROP TABLE scoped_pipeline_links; DROP TABLE custom_rows;
     DELETE FROM workgraph_migrations;
@@ -67,6 +76,9 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
   const upgraded=await catalog();
   delete upgraded['table deals'];
   assert.deepEqual(upgraded,schema);
+  const lookup=await db.prepare('EXPLAIN QUERY PLAN SELECT state FROM workspace_sync_runs WHERE workspace_id=?')
+    .all<{detail:string}>('pilot');
+  assert.ok(lookup.some(row=>row.detail.includes('SEARCH workspace_sync_runs USING PRIMARY KEY')));
   for(const [index,[sql,args]] of Object.entries(planChecks)){
     const plan=await db.prepare('EXPLAIN QUERY PLAN '+sql).all<{detail:string}>(...args);
     assert.ok(plan.some(r=>r.detail.includes(index==='idx_custom_match'?'match_key=?':'item_source=?')),JSON.stringify(plan));

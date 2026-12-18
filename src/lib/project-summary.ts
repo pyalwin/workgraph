@@ -1,88 +1,14 @@
 import { ensureSchemaAsync } from './db/init-schema-async';
 import { getLibsqlDb } from './db/libsql';
 import { runPrompt } from './ai/runner';
-import { inngest } from '@/inngest/client';
 import { buildProjectItemFilter } from './project-connectors';
 import { resolveAlmanacWorkspaceId } from './almanac/workspace-resolver';
 
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
   if (!_initPromise) _initPromise = ensureSchemaAsync();
   return _initPromise;
-}
-
-interface SummaryCache {
-  recap: string | null;
-  summary_generated_at: string | null;
-}
-
-function isCacheStale(generatedAt: string | null): boolean {
-  if (!generatedAt) return true;
-  const age = Date.now() - new Date(generatedAt).getTime();
-  return age > CACHE_TTL_MS;
-}
-
-export async function getOrGenerateSummary(projectKey: string, projectName: string): Promise<string> {
-  await ensureInit();
-  const db = getLibsqlDb();
-
-  // Check cache
-  const cached = await db
-    .prepare('SELECT recap, summary_generated_at FROM project_summaries WHERE project_key = ?')
-    .get<SummaryCache>(projectKey);
-
-  // Hot cache — return as-is.
-  if (cached?.recap && !isCacheStale(cached.summary_generated_at)) {
-    return cached.recap;
-  }
-
-  // Stale or cold — dispatch a durable Inngest job to regenerate. The job
-  // runs in a separate worker, survives request termination, and retries
-  // on failure. We return the previous value (or a computed fallback) NOW
-  // so the page is instant.
-  await dispatchRegen(projectKey, projectName);
-
-  if (cached?.recap) return cached.recap;
-  return computeQuickFallback(projectKey, projectName);
-}
-
-async function dispatchRegen(projectKey: string, projectName: string): Promise<void> {
-  try {
-    await inngest.send({
-      name: 'workgraph/project-summary.regen',
-      data: { projectKey, projectName },
-    });
-  } catch (err) {
-    // If Inngest is unreachable (dev server down, network), fall back to
-    // an in-process fire-and-forget. Still better than blocking the page.
-    console.warn(`[project-summary] inngest.send failed, falling back to in-process: ${(err as Error).message}`);
-    void generateAndStore(projectKey, projectName).catch((e) =>
-      console.error(`[project-summary] in-process regen failed for ${projectKey}:`, e),
-    );
-  }
-}
-
-async function computeQuickFallback(projectKey: string, projectName: string): Promise<string> {
-  const db = getLibsqlDb();
-  try {
-    const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
-    const filter = await buildProjectItemFilter(workspaceId, projectKey);
-    const counts = await db.prepare(`
-      SELECT
-        COUNT(*) AS total,
-        SUM(CASE WHEN status IN ('done','closed','resolved') THEN 1 ELSE 0 END) AS done
-      FROM work_items
-      WHERE ${filter.sql}
-    `).get<{ total: number; done: number }>(...filter.params);
-    const total = counts?.total ?? 0;
-    const done = counts?.done ?? 0;
-    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    return `**Generating summary…** ${total} tickets tracked (${done} done, ${pct}%). Refresh in a moment for the AI-written health snapshot.`;
-  } catch {
-    return `**Generating summary for ${projectName}…** Refresh in a moment.`;
-  }
 }
 
 // Generous limits — Gemini 2.5 Flash Lite has a 1M context window so we can
@@ -173,7 +99,7 @@ export async function generateAndStore(projectKey: string, projectName: string):
     FROM work_items pr
     JOIN links l ON (l.source_item_id = pr.id OR l.target_item_id = pr.id)
     JOIN work_items t ON (t.id = l.source_item_id OR t.id = l.target_item_id)
-    WHERE pr.source = 'github'
+    WHERE pr.workspace_id=t.workspace_id AND pr.source = 'github'
       AND ${filterT.sql}
       AND t.status IN ('done', 'closed', 'resolved')
       AND t.id != pr.id
@@ -217,6 +143,7 @@ export async function generateAndStore(projectKey: string, projectName: string):
   try {
     const { text: summary } = await runPrompt({
       task: 'project-summary',
+      workspaceId,
       maxOutputTokens: 800,
       prompt: `You are writing a detailed project health summary for an engineering leadership dashboard. Audience: VP of Engineering who wants to understand what's happening in this project at a glance.
 
@@ -259,13 +186,7 @@ Rules:
 }
 
 export async function forceRegenerateSummary(projectKey: string, projectName: string): Promise<string> {
-  // Skip the cache entirely and run synchronously — the explicit refresh
-  // button is the user opting into the wait.
-  await ensureInit();
-  const db = getLibsqlDb();
-  await db
-    .prepare('UPDATE project_summaries SET summary_generated_at = NULL WHERE project_key = ?')
-    .run(projectKey);
+  // Preserve the previous recap if a manual refresh fails.
   return generateAndStore(projectKey, projectName);
 }
 

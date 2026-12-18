@@ -1,3 +1,4 @@
+import {manualSync} from './manual-sync';
 import { legacyAgentEnabled } from '@/lib/legacy-agent';
 import { briefingRefresh, briefingMaintenance } from './briefing';
 import { briefingEnabled } from '@/lib/briefing/config';
@@ -23,6 +24,7 @@ import {
 } from './gmail-enrich';
 
 export const functions = [
+  manualSync,
   ...(briefingEnabled() ? [briefingRefresh, briefingMaintenance] : []),
   heartbeat,
   jiraSyncTick,

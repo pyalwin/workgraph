@@ -231,7 +231,7 @@ export function ProjectDetailClient({ projectKey }: { projectKey: string }) {
               </span>
             )}
             <button className="proj-section-action" onClick={handleRefreshReadme} disabled={refreshingReadme}>
-              {refreshingReadme ? 'Regenerating…' : 'Regenerate'}
+              {refreshingReadme ? 'Generating…' : d.readme?.content ? 'Regenerate' : 'Generate'}
             </button>
           </div>
         </div>
@@ -240,7 +240,7 @@ export function ProjectDetailClient({ projectKey }: { projectKey: string }) {
             <Markdown>{d.readme.content}</Markdown>
           ) : (
             <p className="proj-empty">
-              No README yet — generating in the background. Reload in a few seconds, or click Regenerate to force a refresh.
+              Select Generate to create a README from this project’s activity.
             </p>
           )}
         </div>
@@ -309,8 +309,8 @@ export function ProjectDetailClient({ projectKey }: { projectKey: string }) {
             <p className="proj-empty">
               No OKRs yet.{' '}
               {d.readme?.content
-                ? 'Generating in the background — reload, or click Generate.'
-                : 'Generate the README first; OKRs are anchored to it.'}
+                ? 'Select Generate to draft objectives from the README.'
+                : 'Generate the README first to give the objectives context.'}
             </p>
           )}
         </div>

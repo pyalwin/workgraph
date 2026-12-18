@@ -30,3 +30,11 @@ Both indexes increased fixture size by 27.8% and median bulk load time by 8.9%. 
 ### Validation policy
 
 The hosted tests compare actual schema SQL against docs/schema-contract.json, check integrity and foreign keys, reconstruct the previous release path and inspect selective query plans. GitHub Actions passes the base commit to check review changes, version increments and plan coverage for new or changed explicit indexes. Inline constraints also change the snapshot. The application DDL scan catches common literal statements. Review generated SQL, implicit indexes and destructive migrations manually. Require the Database contract job in branch settings before launch.
+
+## 007-manual-sync
+
+Settings requests a batch of up to ten pending items. A single row per workspace holds its run ID, start time, state, bounded list of item IDs and counts. It stores no prompt or generated text. The workspace primary key supports the claim, status check, completion and deletion. WITHOUT ROWID avoids a second unique index. There are no secondary indexes or background expiration scans. Pending items use the existing workspace and creation-time index. A workspace with many processed items can still require a scan within its own history.
+
+The upgrade adds an empty table without copying historical data. Check 006 to 007 parity and the primary-key query plan with the schema test. Prepare staging from a restored copy before switching workers. Drain pending runs before reverting application code. Keep the table on rollback and reconcile any newly enriched records before retrying. A workspace deletion removes its run.
+
+In a disposable in-memory libSQL database, the empty table added 4,096 bytes. With 10,000 synthetic owners and one run per owner containing ten UUIDs, the table added about 530 bytes per owner including page overhead. A single bulk insert took 70 ms and a bulk completion update took 15 ms in that run. These timings exclude network, queuing, candidate selection and AI. The integration test simulates twelve concurrent submissions, verifies a single claim and checks that an empty submission changes no rows. Run `npx tsx --test scripts/test-manual-sync.ts scripts/test-schema.ts` before rollout.

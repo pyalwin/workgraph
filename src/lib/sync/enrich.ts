@@ -87,7 +87,7 @@ ${goalList}
 Return ONLY valid JSON, no markdown fences, no explanation.`;
 }
 
-async function callHaiku(
+async function classifyItem(
   workspaceId: string,
   systemPrompt: string,
   title: string,
@@ -103,11 +103,9 @@ async function callHaiku(
   ].filter(Boolean).join('\n\n');
 
   try {
-    // Route through runPrompt so Settings → AI → Task routing applies. When
-    // 'enrich' is set to Claude Code, this spawns the local claude CLI
-    // (subscription-billed) instead of burning the Vercel Gateway free tier.
     const { text: rawText } = await runPrompt({
       task: 'enrich',
+      workspaceId,
       maxOutputTokens: 600,
       system: systemPrompt,
       prompt: content,
@@ -152,67 +150,35 @@ function normalizeEnum<T extends string>(value: unknown, allowed: ReadonlyArray<
   return hit ?? null;
 }
 
-async function storeTags(workspaceId: string, itemId: string, category: string, names: string[], confidence: number = 1.0): Promise<void> {
-  const db = getLibsqlDb();
-  for (const name of names) {
-    if (!name || name.length < 2) continue;
-    const normalized = name.toLowerCase().trim();
-    const tagId = `${workspaceId}:${category}:${normalized}`;
-    const existing = await db.prepare('SELECT id FROM tags WHERE id = ?').get<{ id: string }>(tagId);
-    if (!existing) {
-      try {
-        await db
-          .prepare('INSERT INTO tags (id, name, category, workspace_id) VALUES (?, ?, ?, ?)')
-          .run(tagId, normalized, category, workspaceId);
-      } catch {
-        // UNIQUE(name, category) collision with another workspace's tag.
-        // Fall back to the legacy shared id and stamp workspace.
-        const fallback = `${category}:${normalized}`;
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO tags (id, name, category, workspace_id) VALUES (?, ?, ?, ?)`,
-          )
-          .run(fallback, normalized, category, workspaceId);
-        await db
-          .prepare('INSERT OR IGNORE INTO item_tags (item_id, tag_id, confidence) VALUES (?, ?, ?)')
-          .run(itemId, fallback, confidence);
-        continue;
-      }
-    }
-    await db
-      .prepare('INSERT OR IGNORE INTO item_tags (item_id, tag_id, confidence) VALUES (?, ?, ?)')
-      .run(itemId, tagId, confidence);
-  }
-}
-
-async function storeGoalTags(workspaceId: string, itemId: string, goalIds: string[]): Promise<void> {
-  const db = getLibsqlDb();
-  await db
-    .prepare(
-      `DELETE FROM item_tags WHERE item_id = ? AND tag_id IN (SELECT id FROM tags WHERE category = 'goal')`,
-    )
-    .run(itemId);
-  const activeGoals = await db
-    .prepare("SELECT id FROM goals WHERE workspace_id = ? AND status = 'active'")
-    .all<{ id: string }>(workspaceId);
-  for (const g of activeGoals) {
-    await db.prepare('DELETE FROM item_tags WHERE item_id = ? AND tag_id = ?').run(itemId, g.id);
-  }
-  for (const goalId of goalIds) {
-    const goal = await db
-      .prepare('SELECT name FROM goals WHERE id = ? AND workspace_id = ?')
-      .get<{ name: string }>(goalId, workspaceId);
-    if (!goal) continue;
-    const existing = await db.prepare('SELECT id FROM tags WHERE id = ?').get<{ id: string }>(goalId);
-    if (!existing) {
-      await db
-        .prepare(`INSERT INTO tags (id, name, category, workspace_id) VALUES (?, ?, 'goal', ?)`)
-        .run(goalId, goal.name, workspaceId);
-    }
-    await db
-      .prepare('INSERT OR IGNORE INTO item_tags (item_id, tag_id, confidence) VALUES (?, ?, 1.0)')
-      .run(itemId, goalId);
-  }
+// Legacy tags have global name uniqueness. Never attach another owner's tag
+// if an insert collides. Goal references must also belong to this workspace.
+async function storeTags(workspaceId:string,itemId:string,result:EnrichmentResult) {
+  const db=getLibsqlDb();
+  const tags = [
+    ...result.topics.slice(0,12).map(name=>({name,category:'topic'})),
+    ...result.entities.slice(0,12).map(name=>({name,category:'entity'})),
+  ].map(t=>({...t,name:t.name.toLowerCase().trim()})).filter(t=>t.name.length>=2);
+  const values=JSON.stringify(tags);
+  const goals=JSON.stringify(result.goals.slice(0,12));
+  await db.raw.batch([
+    {sql:`INSERT OR IGNORE INTO tags(id,name,category,workspace_id)
+        SELECT ?||':'||json_extract(value,'$.category')||':'||json_extract(value,'$.name'),
+          json_extract(value,'$.name'),json_extract(value,'$.category'),? FROM json_each(?)`,
+     args:[workspaceId,workspaceId,values]},
+    {sql:`INSERT OR IGNORE INTO item_tags(item_id,tag_id,confidence)
+        SELECT ?,t.id,1.0 FROM json_each(?) j JOIN tags t ON t.workspace_id=?
+          AND t.name=json_extract(j.value,'$.name') AND t.category=json_extract(j.value,'$.category')`,
+     args:[itemId,values,workspaceId]},
+    {sql:`DELETE FROM item_tags WHERE item_id=? AND tag_id IN
+        (SELECT id FROM tags WHERE workspace_id=? AND category='goal')`,args:[itemId,workspaceId]},
+    {sql:`INSERT OR IGNORE INTO tags(id,name,category,workspace_id)
+        SELECT id,name,'goal',workspace_id FROM goals WHERE workspace_id=? AND status='active'
+          AND id IN (SELECT value FROM json_each(?))`,args:[workspaceId,goals]},
+    {sql:`INSERT OR IGNORE INTO item_tags(item_id,tag_id,confidence)
+        SELECT ?,g.id,1.0 FROM goals g JOIN tags t ON g.id=t.id AND g.workspace_id=t.workspace_id
+        WHERE g.workspace_id=? AND g.status='active' AND t.category='goal'
+          AND g.id IN (SELECT value FROM json_each(?))`,args:[itemId,workspaceId,goals]},
+  ],'write');
 }
 
 function computeTraceEventAt(item: {
@@ -234,34 +200,41 @@ function computeTraceEventAt(item: {
   return item.created_at;
 }
 
-export async function enrichItem(workspaceId: string, itemId: string, systemPrompt: string): Promise<boolean> {
+export async function enrichItem(workspaceId:string,itemId:string,systemPrompt:string):Promise<boolean> {
+  return (await classifyStoredItem(workspaceId,itemId,systemPrompt,classifyItem))==='enriched';
+}
+
+export async function enrichPendingItem(workspaceId:string,itemId:string,classify=classifyItem) {
+  return classifyStoredItem(workspaceId,itemId,undefined,classify);
+}
+
+async function classifyStoredItem(workspaceId:string,itemId:string,systemPrompt:string|undefined,classify:typeof classifyItem):
+  Promise<'enriched'|'skipped'|'failed'> {
+  const pending=systemPrompt===undefined;
+
   const db = getLibsqlDb();
   const item = (await db
     .prepare(
       `SELECT id, title, body, source, item_type, status, metadata, created_at, updated_at
-       FROM work_items WHERE id = ? AND workspace_id = ?`,
+       FROM work_items WHERE id = ? AND workspace_id = ? ${pending?'AND enriched_at IS NULL':''}`,
     )
     .get(itemId, workspaceId)) as any;
-  if (!item) return false;
+  if (!item) return 'skipped';
 
-  const result = await callHaiku(workspaceId, systemPrompt, item.title, item.source, item.item_type, item.body);
-  if (!result) return false;
+  const result = await classify(workspaceId, systemPrompt ?? await buildSystemPrompt(workspaceId), item.title, item.source, item.item_type, item.body);
+  if (!result) return 'failed';
 
   const traceEventAt = computeTraceEventAt(item);
 
-  await db
-    .prepare(
-      `UPDATE work_items
-       SET summary = ?, trace_role = ?, substance = ?, trace_event_at = ?, enriched_at = datetime('now')
-       WHERE id = ?`,
-    )
-    .run(result.summary, result.trace_role, result.substance, traceEventAt, itemId);
-
-  await storeTags(workspaceId, itemId, 'topic', result.topics);
-  await storeTags(workspaceId, itemId, 'entity', result.entities);
-  await storeGoalTags(workspaceId, itemId, result.goals);
-
-  return true;
+  const written = await db.prepare(`UPDATE work_items
+    SET summary=?, trace_role=?, substance=?, trace_event_at=?, enriched_at=datetime('now')
+    WHERE id=? AND workspace_id=? AND title IS ? AND body IS ? AND metadata IS ? AND status IS ?
+      ${pending?'AND enriched_at IS NULL':''}`)
+    .run(result.summary,result.trace_role,result.substance,traceEventAt,itemId,workspaceId,
+      item.title,item.body,item.metadata,item.status);
+  if (!written.changes) return 'skipped';
+  await storeTags(workspaceId,itemId,result);
+  return 'enriched';
 }
 
 export async function enrichAll(

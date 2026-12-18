@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "schema:snapshot": "WRITE_SCHEMA=1 tsx --test scripts/test-schema.ts",
-    "test:hosted": "tsx --test scripts/test-graph-cost.ts scripts/test-schema.ts scripts/test-custom-store.ts scripts/test-account.ts scripts/test-proxy.ts scripts/test-search-cost.ts scripts/test-dashboard.ts scripts/test-briefing.ts scripts/test-briefing-upgrade.ts scripts/test-idle-compute.ts scripts/test-low-resource.ts scripts/test-embedding-timeout.ts scripts/test-rule-101.ts scripts/test-workspace.ts scripts/test-upgrade.mjs",
+    "test:hosted": "tsx --test scripts/test-manual-sync.ts scripts/test-graph-cost.ts scripts/test-schema.ts scripts/test-custom-store.ts scripts/test-account.ts scripts/test-proxy.ts scripts/test-search-cost.ts scripts/test-dashboard.ts scripts/test-briefing.ts scripts/test-briefing-upgrade.ts scripts/test-idle-compute.ts scripts/test-low-resource.ts scripts/test-embedding-timeout.ts scripts/test-rule-101.ts scripts/test-workspace.ts scripts/test-upgrade.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

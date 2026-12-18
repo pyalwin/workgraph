@@ -3,19 +3,11 @@ import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import { getProjectDetail } from '@/lib/project-queries';
-import { getOrGenerateSummary } from '@/lib/project-summary';
 import { getProjectReadme } from '@/lib/sync/project-readme';
 import { getProjectOKRs, type ProjectOKR } from '@/lib/sync/project-okrs';
 import { deleteProject } from '@/lib/project-crud';
-import { inngest } from '@/inngest/client';
 
 export const dynamic = 'force-dynamic';
-
-const PROJECT_NAMES: Record<string, string> = {
-  ALPHA: 'Alpha Initiative',
-  BETA: 'Beta Platform',
-  GAMMA: 'Gamma Workflow',
-};
 
 interface AnomalyEvidence {
   id: string;
@@ -157,7 +149,6 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
 
   const period = req.nextUrl.searchParams.get('period') || '30d';
   const projectKey = params.key.toUpperCase();
-  const projectName = PROJECT_NAMES[projectKey] || projectKey;
 
   const baseDetail = await getProjectDetail(projectKey, period);
   const detail = baseDetail as Awaited<ReturnType<typeof getProjectDetail>> & {
@@ -167,31 +158,15 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
     okrs?: ProjectOKR[];
   };
 
-  // Generate or fetch cached summary
-  const summary = await getOrGenerateSummary(projectKey, projectName);
-  detail.health.summary = summary;
-
-  // Phase 2.6 — anomalies + action items for this project
-  detail.anomalies = await getProjectAnomalies(projectKey);
-  detail.actionItems = await getProjectActionItems(projectKey);
-
-  // README — stable descriptive doc. If missing, kick off generation in the
-  // background; the next reload will see it.
-  const readme = await getProjectReadme(projectKey);
-  if (!readme.readme) {
-    inngest
-      .send({ name: 'workgraph/project.readme.refresh', data: { projectKey } })
-      .catch(() => { /* swallow — best-effort */ });
-  }
-  detail.readme = { content: readme.readme, generatedAt: readme.generatedAt };
-
-  // OKRs — anchored on the README. Auto-seed when README exists but no OKRs do.
-  detail.okrs = await getProjectOKRs(projectKey);
-  if (readme.readme && detail.okrs.length === 0) {
-    inngest
-      .send({ name: 'workgraph/project.okrs.refresh', data: { projectKey } })
-      .catch(() => { /* swallow */ });
-  }
+  // getProjectDetail includes the stored recap. Page reads never enqueue AI.
+  const [anomalies, actions, readme, okrs] = await Promise.all([
+    getProjectAnomalies(projectKey), getProjectActionItems(projectKey),
+    getProjectReadme(projectKey), getProjectOKRs(projectKey),
+  ]);
+  detail.anomalies = anomalies;
+  detail.actionItems = actions;
+  detail.readme = {content: readme.readme, generatedAt: readme.generatedAt};
+  detail.okrs = okrs;
 
   return NextResponse.json(detail);
 }

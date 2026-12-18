@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
+import {useWorkspaceEvents} from '@/lib/events/use-workspace-events';
+import {SYNC_LIMIT,type SyncTotals} from '@/lib/db/manual-sync-store';
 import { Card, CardContent, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useWorkgraphState } from '@/components/workspace/workgraph-state';
@@ -101,7 +103,8 @@ export function SettingsAdvancedSection() {
 
   // Sync state
   const [syncing, setSyncing] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<any>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncTotals|null>(null);
+  const statusVersion=useRef(0);
   const [syncResult, setSyncResult] = useState<any>(null);
   const [enriching, setEnriching] = useState(false);
   const [enrichAudit, setEnrichAudit] = useState<{ totalGmail: number; enriched: number; chunked: number; embedded: number; entityMentions: number; topicTags: number; gmailCategoryTags: number; withSummary: number; gmailLinks: number } | null>(null);
@@ -112,11 +115,14 @@ export function SettingsAdvancedSection() {
   const [workspaceCreateError, setWorkspaceCreateError] = useState<string | null>(null);
 
   const fetchSyncStatus = () => {
+    const version=++statusVersion.current;
     fetch('/api/sync')
-      .then((r) => r.json())
-      .then((data) => setSyncStatus(data))
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => { if (version===statusVersion.current && data) setSyncStatus(data); })
       .catch(() => {});
   };
+  const run=syncStatus?.run;
+  useWorkspaceEvents(['sync.changed'],fetchSyncStatus,run?.state==='pending');
 
   useEffect(() => {
     fetch('/api/config')
@@ -616,77 +622,30 @@ export function SettingsAdvancedSection() {
           <CardContent className="pt-[22px]">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <div className="text-[0.87rem] font-medium text-black tracking-tight">Run Sync</div>
+                <div className="text-[0.87rem] font-medium text-black tracking-tight">Classify pending items</div>
                 <div className="text-[0.78rem] text-[#999] mt-[2px]">
-                  Re-classify all items, create cross-references, and compute metrics
+                  Process up to {SYNC_LIMIT} items with AI, link related work and update metrics.
                 </div>
               </div>
               <button
                 onClick={handleSync}
-                disabled={syncing}
+                disabled={syncing || run?.state==='pending'}
                 className="bg-black text-white rounded-lg px-5 py-[7px] text-[0.82rem] font-medium border-none cursor-pointer hover:bg-[#333] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {syncing ? 'Syncing...' : 'Sync Now'}
+                {syncing ? 'Starting…' : run?.state==='pending' ? 'Processing…' : 'Process batch'}
               </button>
             </div>
 
-            {/* Sync Result */}
-            {syncResult && (
-              <div className={
-                'rounded-lg px-4 py-3 mb-4 text-[0.78rem] ' +
-                (syncResult.ok
-                  ? 'bg-[rgba(26,135,84,0.06)] text-[#1a8754]'
-                  : 'bg-[rgba(197,48,48,0.06)] text-[#c53030]')
-              }>
-                {syncResult.ok ? (
-                  <div>
-                    <div className="font-medium mb-2">Sync complete</div>
-
-                    {/* Ingestion summary */}
-                    {(syncResult.meetingsIngested > 0 || syncResult.meetingsSkipped > 0) && (
-                      <div className="text-[0.72rem] opacity-80 mb-2">
-                        Meetings: {syncResult.meetingsIngested > 0 ? `${syncResult.meetingsIngested} new` : ''}
-                        {syncResult.meetingsIngested > 0 && syncResult.meetingsSkipped > 0 ? ', ' : ''}
-                        {syncResult.meetingsSkipped > 0 ? `${syncResult.meetingsSkipped} unchanged` : ''}
-                      </div>
-                    )}
-
-                    {/* Source breakdown */}
-                    {syncResult.breakdown && (
-                      <div className="flex gap-3 mb-2 text-[0.72rem] opacity-80">
-                        {Object.entries(syncResult.breakdown).map(([source, count]: [string, any]) => (
-                          count > 0 && (
-                            <span key={source}>
-                              <span className="font-semibold">{count}</span> {source === 'meeting' ? 'meetings' : source}
-                            </span>
-                          )
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Goal classification */}
-                    {syncResult.goalStats && syncResult.goalStats.length > 0 && (
-                      <div className="text-[0.72rem] opacity-80 mb-1">
-                        <span className="font-medium">Classified to goals: </span>
-                        {syncResult.goalStats
-                          .filter((g: any) => g.item_count > 0)
-                          .map((g: any) => `${g.name} (${g.item_count})`)
-                          .join(', ') || 'No items matched goals'}
-                      </div>
-                    )}
-
-                    <div className="text-[0.72rem] opacity-80 mt-1">
-                      {syncResult.totalItems} total items · {syncResult.totalLinks} cross-references
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <div className="font-medium">Sync failed</div>
-                    <div className="text-[0.72rem] opacity-80">{syncResult.error}</div>
-                  </div>
-                )}
-              </div>
-            )}
+            <div role="status" className="mb-4 text-[0.78rem] text-[#555]">
+              {syncStatus && <p>{syncStatus.pending} items waiting for classification</p>}
+              {syncResult?.error ? <p>{syncResult.error}</p>
+                : run?.state==='pending' ? <p>Processing up to {run.requested} items. You can leave this page.</p>
+                : syncResult?.result==='empty' ? <p>Everything is up to date.</p>
+                : run?.state==='failed' || run?.state==='expired' ? <p>Processing was interrupted. Start another batch to retry pending items.</p>
+                : run?.state==='complete' ? <p>Last batch processed {run.enriched} items. {run.failed>0 && `${run.failed} failed. Check your AI settings before retrying.`}</p>
+                : syncResult?.ok ? <p>Batch queued.</p> : null}
+              {run?.state==='pending' && <button type="button" className="underline" onClick={fetchSyncStatus}>Check status</button>}
+            </div>
 
             {/* Gmail enrichment audit — proves the LLM pipeline has been
                 delivered. Loaded on mount, refreshed after each Run. */}

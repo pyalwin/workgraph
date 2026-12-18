@@ -2,7 +2,7 @@ import { channel, staticSchema } from 'inngest/realtime';
 import { inngest } from '../../inngest/client';
 
 export type WorkspaceEventKind = 'connector.changed' | 'agent.status' | 'almanac.doc.changed'
-  | 'chat.thread.changed' | 'job.changed' | 'briefing.changed' | 'backlog.changed';
+  | 'chat.thread.changed' | 'job.changed' | 'briefing.changed' | 'backlog.changed' | 'sync.changed';
 
 export const workspaceChannel = channel({
   name: (id: string) => 'workgraph:' + id,
