@@ -1,7 +1,7 @@
 // Run after the production build. Exercise the local HTTP boundary without a
 // real WorkOS session or following the browser's redirect to the provider.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -67,11 +67,31 @@ test(
     assert.match(html, /<a href="\/dashboard"[^>]*>Open WorkGraph/);
     const returning = await read('/?campaign=return', { cookie: 'wg-workspace=previous-visitor' });
     assert.equal(returning.html, html);
-    for (const path of ['/dashboard', '/api/workspaces', '/api/workspaces?view=shell']) {
+    for (const path of [
+      '/dashboard',
+      '/api/workspaces',
+      '/api/workspaces?view=shell',
+      '/api/projects/OPS/backlog',
+      '/api/projects/OPS/regenerate',
+      '/api/projects/OPS/backlog/ingest/other',
+    ]) {
       const { response } = await read(path);
       assert.equal(response.status, 307, path);
       assert.equal(new URL(response.headers.get('location')).hostname, 'api.workos.com');
     }
+    for (const headers of [{}, { authorization: 'Bearer invalid' }]) {
+      const denied = await fetch(origin + '/api/projects/OPS/backlog/ingest', {
+        method: 'POST',
+        headers,
+        body: 'invalid',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(denied.status, 401, 'Ingest must reject unauthenticated requests before parsing a body');
+    }
+    execFileSync(process.execPath, ['scripts/check-deployment.mjs', origin], {
+      timeout: 15000, env: { PATH: process.env.PATH }, stdio: 'inherit',
+    });
     const times = [];
     for (let i = 0; i < 50; i++) {
       const start = performance.now();

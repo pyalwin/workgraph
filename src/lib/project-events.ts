@@ -6,8 +6,12 @@ export function projectRefreshEvents(workspaceId: string, projectKey: string) {
     { name: 'workgraph/project.readme.refresh', data: { workspaceId, projectKey } },
     { name: 'workgraph/project.okrs.refresh', data: { workspaceId, projectKey } },
     { name: 'workgraph/project.action-items.refresh', data: { workspaceId, projectKey } },
-    ...(legacyAgentEnabled
-      ? [{ name: 'workgraph/project.backlog.refresh', data: { workspaceId, projectKey } }]
-      : []),
+    ...backlogRefreshEvents(workspaceId, projectKey),
   ];
+}
+
+export function backlogRefreshEvents(workspaceId: string, projectKey: string) {
+  return legacyAgentEnabled
+    ? [{ name: 'workgraph/project.backlog.refresh', data: { workspaceId, projectKey } }]
+    : [];
 }

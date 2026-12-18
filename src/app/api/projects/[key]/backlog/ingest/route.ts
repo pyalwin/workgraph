@@ -97,7 +97,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
     }
   }
 
-  if (inserted || updated) await emitWorkspaceEvent(workspaceId, 'backlog.changed');
+  if (inserted || updated) await emitWorkspaceEvent(workspaceId, 'backlog.changed', projectKey);
   return NextResponse.json({
     ok: true,
     received: incoming.length,

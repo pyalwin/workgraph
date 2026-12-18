@@ -8,7 +8,10 @@ import { useWorkspaceEvents } from '@/lib/events/use-workspace-events';
  * regeneration.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { coalesce } from '@/lib/events/coalesce';
+import { shouldReadBacklog } from '@/lib/events/backlog';
+import { legacyAgentEnabled } from '@/lib/legacy-agent';
 
 interface BacklogItem {
   id: string;
@@ -44,7 +47,13 @@ const KIND_BADGE: Record<BacklogItem['kind'], { color: string; label: string }> 
   feature: { color: 'var(--green)', label: 'FEATURE' },
 };
 
+const stateOrder = { in_progress: 0, open: 1, done: 2, dismissed: 3 };
+
 export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
+  return <ProjectBacklog key={projectKey} projectKey={projectKey} />;
+}
+
+function ProjectBacklog({ projectKey }: { projectKey: string }) {
   const [items, setItems] = useState<BacklogItem[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -53,24 +62,60 @@ export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
   const [addOpen, setAddOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/projects/${projectKey}/backlog`);
-      if (!res.ok) throw new Error(`Failed (${res.status})`);
-      const json = await res.json();
-      setItems(json.items ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [projectKey]);
+  const [view] = useState(() => globalThis.crypto?.randomUUID?.() ?? '');
+  const active = useRef(false);
+  const revision = useRef(0);
+  const saving = useRef(new Set<string>());
+  const url = '/api/projects/' + encodeURIComponent(projectKey) + '/backlog';
+  const refresh = useMemo(
+    () =>
+      coalesce(async () => {
+        if (!active.current) return;
+        const before = revision.current;
+        try {
+          const res = await fetch(url, { redirect: 'error' });
+          if (!res.ok) throw Error('Could not load the backlog.');
+          const json = await res.json();
+          if (!active.current) return;
+          if (before !== revision.current) {
+            // The list may predate our local write. Queue one current snapshot.
+            void refresh();
+            return;
+          }
+          setItems(json.items ?? []);
+          setError(null);
+        } catch {
+          if (active.current) setError('Could not load the backlog. Reload the page to retry.');
+        } finally {
+          if (active.current) setLoading(false);
+        }
+      }),
+    [url],
+  );
 
   useEffect(() => {
-    refresh();
+    active.current = true;
+    void refresh();
+    return () => {
+      active.current = false;
+    };
   }, [refresh]);
+
+  function apply(id: string, item?: BacklogItem) {
+    revision.current++;
+    setError(null);
+    setItems((previous) => {
+      const next = (previous ?? []).filter((it) => it.id !== id);
+      if (!item) return next;
+      next.unshift(item);
+      return next.sort(
+        (a, b) =>
+          stateOrder[a.state] - stateOrder[b.state] ||
+          Number(a.kind === 'feature') - Number(b.kind === 'feature') ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      );
+    });
+  }
 
   const filtered = useMemo(() => {
     if (!items) return [];
@@ -83,26 +128,42 @@ export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
     });
   }, [items, filterKind, filterState]);
 
-  async function patch(id: string, body: Record<string, unknown>) {
-    const res = await fetch(`/api/projects/${projectKey}/backlog/${id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) refresh();
+  async function change(id: string, body?: Record<string, unknown>) {
+    if (saving.current.has(id)) return;
+    saving.current.add(id);
+    try {
+      const res = await fetch(url + '/' + encodeURIComponent(id), {
+        method: body ? 'PATCH' : 'DELETE',
+        redirect: 'error',
+        headers: { 'content-type': 'application/json', 'x-backlog-view': view },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!res.ok) throw Error('Save failed');
+      const item = body ? (await res.json()).item : undefined;
+      apply(id, item);
+    } catch {
+      setError('Could not confirm this change. Reload the page to check the saved task.');
+    } finally {
+      saving.current.delete(id);
+    }
   }
 
-  async function destroy(id: string) {
-    const res = await fetch(`/api/projects/${projectKey}/backlog/${id}`, { method: 'DELETE' });
-    if (res.ok) refresh();
-  }
-
-  useWorkspaceEvents(['backlog.changed'], () => void refresh());
+  useWorkspaceEvents(['backlog.changed'], (notice) => {
+    if (shouldReadBacklog(projectKey, view, notice?.id)) void refresh();
+  });
 
   async function regenerate() {
+    if (!legacyAgentEnabled || refreshing) return;
     setRefreshing(true);
+    setError(null);
     try {
-      await fetch(`/api/projects/${projectKey}/regenerate`, { method: 'POST' });
+      const result = await fetch(`/api/projects/${encodeURIComponent(projectKey)}/regenerate?scope=backlog`, {
+        method: 'POST',
+        redirect: 'error',
+      });
+      if (!result.ok) throw Error('Scan unavailable');
+    } catch {
+      setError('Could not queue a repository scan. Try again later.');
     } finally {
       setRefreshing(false);
     }
@@ -116,9 +177,11 @@ export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
           <h2 className="proj-section-title">Todos and possible features</h2>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button className="proj-section-action" onClick={regenerate} disabled={refreshing}>
-            {refreshing ? 'Queuing…' : 'Regenerate'}
-          </button>
+          {legacyAgentEnabled && (
+            <button className="proj-section-action" onClick={regenerate} disabled={refreshing}>
+              {refreshing ? 'Queuing…' : 'Scan repositories'}
+            </button>
+          )}
           <button className="proj-section-action" onClick={() => setAddOpen(true)}>
             + Add
           </button>
@@ -139,23 +202,30 @@ export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
           <p className="proj-empty">
             {items && items.length > 0
               ? 'No items match this filter.'
-              : 'No backlog yet. Click Regenerate to scan attached repos, or add an item manually.'}
+              : 'No tasks yet. Select + Add to record a follow-up.'}
           </p>
         )}
 
         {filtered.length > 0 && (
-          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <ul
+            style={{
+              listStyle: 'none',
+              padding: 0,
+              margin: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
             {filtered.map((it) => (
               <BacklogRow
                 key={it.id}
                 item={it}
-                onToggleDone={() =>
-                  patch(it.id, { state: it.state === 'done' ? 'open' : 'done' })
-                }
-                onMarkInProgress={() => patch(it.id, { state: 'in_progress' })}
-                onDismiss={() => patch(it.id, { state: 'dismissed' })}
-                onReopen={() => patch(it.id, { state: 'open' })}
-                onDelete={() => destroy(it.id)}
+                onToggleDone={() => change(it.id, { state: it.state === 'done' ? 'open' : 'done' })}
+                onMarkInProgress={() => change(it.id, { state: 'in_progress' })}
+                onDismiss={() => change(it.id, { state: 'dismissed' })}
+                onReopen={() => change(it.id, { state: 'open' })}
+                onDelete={() => change(it.id)}
               />
             ))}
           </ul>
@@ -166,9 +236,10 @@ export function ProjectBacklogBlock({ projectKey }: { projectKey: string }) {
         <AddItemModal
           projectKey={projectKey}
           onClose={() => setAddOpen(false)}
-          onAdded={() => {
+          view={view}
+          onAdded={(item) => {
             setAddOpen(false);
-            refresh();
+            apply(item.id, item);
           }}
         />
       )}
@@ -332,7 +403,9 @@ function BacklogRow({
               {item.evidence?.paths && item.evidence.paths.length > 0 && (
                 <div style={{ marginTop: 6, fontFamily: 'var(--mono)', fontSize: 11 }}>
                   {item.evidence.paths.slice(0, 5).map((p) => (
-                    <div key={p} style={{ color: 'var(--ink-4)' }}>· {p}</div>
+                    <div key={p} style={{ color: 'var(--ink-4)' }}>
+                      · {p}
+                    </div>
                   ))}
                 </div>
               )}
@@ -448,13 +521,15 @@ function MenuButton({
 }
 
 function AddItemModal({
+  view,
   projectKey,
   onClose,
   onAdded,
 }: {
   projectKey: string;
   onClose: () => void;
-  onAdded: () => void;
+  view: string;
+  onAdded: (item: BacklogItem) => void;
 }) {
   const [kind, setKind] = useState<'todo' | 'feature'>('todo');
   const [title, setTitle] = useState('');
@@ -468,9 +543,10 @@ function AddItemModal({
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch(`/api/projects/${projectKey}/backlog`, {
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectKey)}/backlog`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        redirect: 'error',
+        headers: { 'content-type': 'application/json', 'x-backlog-view': view },
         body: JSON.stringify({ kind, title: title.trim(), description: description.trim() || null }),
       });
       if (res.status === 409) {
@@ -482,7 +558,7 @@ function AddItemModal({
         setError(typeof j.error === 'string' ? j.error : `Failed (${res.status})`);
         return;
       }
-      onAdded();
+      onAdded((await res.json()).item);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

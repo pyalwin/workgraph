@@ -1,4 +1,7 @@
-import {ownedWorkspaceId} from '@/lib/active-workspace';
+import { projectAvailable } from '@/lib/project-crud';
+import { backlogNotice } from '@/lib/events/backlog';
+import { emitWorkspaceEvent } from '@/lib/events/publish';
+import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import {
@@ -19,13 +22,14 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
   const workspaceId = await ownedWorkspaceId(user.id);
-  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
+  if (!workspaceId) return NextResponse.json({ error: 'Workspace unavailable' }, { status: 403 });
 
   const stateParam = req.nextUrl.searchParams.get('state');
   const kindParam = req.nextUrl.searchParams.get('kind');
 
   const items = await listBacklog(workspaceId, projectKey, {
-    state: stateParam === 'all' || isBacklogState(stateParam) ? (stateParam as BacklogState | 'all') : undefined,
+    state:
+      stateParam === 'all' || isBacklogState(stateParam) ? (stateParam as BacklogState | 'all') : undefined,
     kind: kindParam === 'all' || isBacklogKind(kindParam) ? (kindParam as BacklogKind | 'all') : undefined,
   });
 
@@ -58,8 +62,10 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
   const workspaceId = await ownedWorkspaceId(user.id);
-  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
+  if (!workspaceId) return NextResponse.json({ error: 'Workspace unavailable' }, { status: 403 });
 
+  if (!(await projectAvailable(workspaceId, projectKey)))
+    return NextResponse.json({ error: 'Project unavailable' }, { status: 404 });
   try {
     const item = await createBacklogItem({
       workspaceId,
@@ -70,6 +76,11 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
       source: 'manual',
       aiGenerated: false,
     });
+    await emitWorkspaceEvent(
+      workspaceId,
+      'backlog.changed',
+      backlogNotice(projectKey, req.headers.get('x-backlog-view')),
+    );
     return NextResponse.json({ ok: true, item }, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -16,6 +16,8 @@ export default authkitProxy({
       '/sign-in',
       '/auth/callback',
       '/auth/signout',
+      // This handler verifies a machine bearer or the signed-in session before reading the body.
+      '/api/projects/:key/backlog/ingest',
     ],
   },
   debug: false,

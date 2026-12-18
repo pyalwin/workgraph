@@ -35,6 +35,8 @@ export function ProjectSettingsTab({ projectKey }: { projectKey: string }) {
   const [connectors, setConnectors] = useState<Connector[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -56,6 +58,21 @@ export function ProjectSettingsTab({ projectKey }: { projectKey: string }) {
     refresh();
   }, [refresh]);
 
+  async function retryProjectRefresh() {
+    setRetrying(true);
+    try {
+      const result = await fetch('/api/projects/' + encodeURIComponent(projectKey) + '/regenerate', {
+        method: 'POST',
+        redirect: 'error',
+      });
+      setRefreshFailed(!result.ok);
+    } catch {
+      setRefreshFailed(true);
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   async function detach(id: string) {
     const res = await fetch(`/api/projects/${projectKey}/connectors/${id}`, { method: 'DELETE' });
     if (res.ok) refresh();
@@ -74,6 +91,19 @@ export function ProjectSettingsTab({ projectKey }: { projectKey: string }) {
           </button>
         </div>
         <div className="proj-section-body">
+          {refreshFailed && (
+            <p role="alert">
+              The connector was saved, but the project refresh could not be queued.{' '}
+              <button
+                type="button"
+                className="proj-section-action"
+                disabled={retrying}
+                onClick={retryProjectRefresh}
+              >
+                {retrying ? 'Queuing…' : 'Retry project refresh'}
+              </button>
+            </p>
+          )}
           {loading && <p className="proj-empty">Loading connectors…</p>}
           {error && <p style={{ color: 'var(--red)' }}>{error}</p>}
           {!loading && connectors && connectors.length === 0 && (
@@ -130,14 +160,16 @@ export function ProjectSettingsTab({ projectKey }: { projectKey: string }) {
       <section className="proj-section">
         <div className="proj-section-head">
           <div>
-            <p className="proj-section-eyebrow" style={{ color: 'var(--red)' }}>Danger zone</p>
+            <p className="proj-section-eyebrow" style={{ color: 'var(--red)' }}>
+              Danger zone
+            </p>
             <h2 className="proj-section-title">Delete this project</h2>
           </div>
         </div>
         <div className="proj-section-body">
           <p style={{ color: 'var(--ink-4)', fontSize: 13, marginBottom: 12 }}>
-            Deleting a project removes its connectors, AI-generated docs (almanac, README, OKRs),
-            and goals. Items synced from connectors are kept (they belong to the workspace).
+            Deleting a project removes its connectors, AI-generated docs (almanac, README, OKRs), and goals.
+            Items synced from connectors are kept (they belong to the workspace).
           </p>
           <button
             type="button"
@@ -161,7 +193,8 @@ export function ProjectSettingsTab({ projectKey }: { projectKey: string }) {
         <AttachConnectorModal
           projectKey={projectKey}
           onClose={() => setAttachOpen(false)}
-          onAttached={() => {
+          onAttached={(failed) => {
+            setRefreshFailed(failed);
             setAttachOpen(false);
             refresh();
           }}
@@ -186,7 +219,7 @@ function AttachConnectorModal({
 }: {
   projectKey: string;
   onClose: () => void;
-  onAttached: () => void;
+  onAttached: (failed: boolean) => void;
 }) {
   const [kind, setKind] = useState<Kind>('jira');
   const [ref, setRef] = useState('');
@@ -218,7 +251,7 @@ function AttachConnectorModal({
         setError(typeof j.error === 'string' ? j.error : `Failed (${res.status})`);
         return;
       }
-      onAttached();
+      onAttached(Boolean((await res.json()).warning));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -252,7 +285,12 @@ function AttachConnectorModal({
             value={ref}
             onChange={(e) => setRef(e.target.value)}
             placeholder={REF_HINTS[kind]}
-            style={{ padding: '8px 10px', border: '1px solid var(--rule)', borderRadius: 6, fontFamily: 'var(--mono)' }}
+            style={{
+              padding: '8px 10px',
+              border: '1px solid var(--rule)',
+              borderRadius: 6,
+              fontFamily: 'var(--mono)',
+            }}
           />
           <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>{REF_HINTS[kind]}</span>
         </label>
@@ -264,7 +302,13 @@ function AttachConnectorModal({
             type="button"
             onClick={onClose}
             disabled={submitting}
-            style={{ padding: '6px 12px', border: '1px solid var(--rule)', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+            style={{
+              padding: '6px 12px',
+              border: '1px solid var(--rule)',
+              borderRadius: 6,
+              background: 'transparent',
+              cursor: 'pointer',
+            }}
           >
             Cancel
           </button>
@@ -325,8 +369,8 @@ function DeleteProjectModal({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <h3 style={{ margin: 0, fontSize: 16, color: 'var(--red)' }}>Delete project</h3>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-4)' }}>
-          This will permanently delete the project, its connectors, and all AI-generated docs.
-          Items synced from connectors will be kept. This cannot be undone.
+          This will permanently delete the project, its connectors, and all AI-generated docs. Items synced
+          from connectors will be kept. This cannot be undone.
         </p>
         <p style={{ margin: 0, fontSize: 13 }}>
           Type <code style={{ fontFamily: 'var(--mono)', fontWeight: 600 }}>{projectKey}</code> to confirm:
@@ -335,7 +379,12 @@ function DeleteProjectModal({
           autoFocus
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
-          style={{ padding: '8px 10px', border: '1px solid var(--rule)', borderRadius: 6, fontFamily: 'var(--mono)' }}
+          style={{
+            padding: '8px 10px',
+            border: '1px solid var(--rule)',
+            borderRadius: 6,
+            fontFamily: 'var(--mono)',
+          }}
         />
         {error && <div style={{ color: 'var(--red)', fontSize: 12 }}>{error}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
@@ -343,7 +392,13 @@ function DeleteProjectModal({
             type="button"
             onClick={onClose}
             disabled={submitting}
-            style={{ padding: '6px 12px', border: '1px solid var(--rule)', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}
+            style={{
+              padding: '6px 12px',
+              border: '1px solid var(--rule)',
+              borderRadius: 6,
+              background: 'transparent',
+              cursor: 'pointer',
+            }}
           >
             Cancel
           </button>
@@ -368,13 +423,7 @@ function DeleteProjectModal({
   );
 }
 
-function ModalShell({
-  children,
-  onClose,
-}: {
-  children: React.ReactNode;
-  onClose: () => void;
-}) {
+function ModalShell({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
   return (
     <div
       onClick={onClose}

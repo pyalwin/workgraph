@@ -150,7 +150,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
     try {
       await inngest.send(projectRefreshEvents(workspaceId,projectKey));
     } catch {
-      return NextResponse.json({ok:true,connector,warning:'Binding saved. Use Regenerate to retry the refresh.'},{status:201});
+      return NextResponse.json({ok:true,connector,warning:'Binding saved. Retry the project refresh in settings.'},{status:201});
     }
 
     return NextResponse.json({ ok: true, connector }, { status: 201 });

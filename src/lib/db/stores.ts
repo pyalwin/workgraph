@@ -9,3 +9,4 @@ export { libsqlJiraEnrichment as jiraEnrichmentStore } from './libsql-jira-enric
 export { libsqlEntities as entityStore } from './libsql-entities';
 export { libsqlWorkspaceShell as workspaceShellStore } from './libsql-workspace-shell';
 export { libsqlBriefing as briefingStore } from './libsql-briefing';
+export { libsqlBacklog as backlogStore } from './libsql-backlog';

@@ -169,3 +169,23 @@ The browser fixture covers the provider, onboarding and suggestions using simula
 Run `npx tsx scripts/benchmark-briefing.ts` with Node 24. In a local simulation of 100 unchanged automatic refreshes after debounce, libSQL calls fell from 200 to 100. Row writes and notifications each fell from 100 to zero. Both versions made 200 simulated Google reads and zero generation calls. Changed snapshots still produced one write and one notification each. A disabled workspace made no provider calls. This fixture stubs generation and bypasses model quota accounting. It measures worker behavior, not production spend.
 
 A manual request or recovery still confirms success even when the digest matches. The visible timestamp describes the last recorded confirmation. Each renewal event carries its connection generation and deadline. Schema 010 removes the unused index for scanning all deadlines. See [schema review](schema-review.md) for the upgrade and measurements.
+
+### Project backlog
+
+The hosted backlog is for follow-ups added by users. Opening the list, a change from another view of the same project or a subscription catch-up can read it. A successful manual change updates the editing view from the response. A temporary view ID suppresses the matching notification in that view. The server derives the owner from authentication. The ID grants no access. An overlapping older list read is discarded and triggers a single trailing read. Replaying the same edit preserves completion times and sends no new notification.
+
+The previous backlog button requested a recap, README, OKRs and action items even when the repository worker was disabled. Hosted backlog edits now queue none of these. A failed connector attachment refresh can be retried explicitly in project settings. Self-hosted repository scans send only the backlog event. Inngest groups requests per workspace and project for ten seconds, with a one-minute maximum. The worker rechecks enabled GitHub bindings and inserts jobs in one statement. Stable IDs per event and repository prevent duplicate jobs after a partial failure. The import endpoint accepts a verified agent token for an active owner or an authenticated workspace session. Requests with invalid credentials are rejected before parsing the body.
+
+Run `npx tsx scripts/benchmark-backlog.ts` on Node 24. Each phase used 100 manual tasks in local libSQL after schema preparation. Counts cover storage operations only. The HTTP handler also verifies the owner and checks project availability for new items.
+
+| Operation | Previous client calls | Current client calls | Previous rows changed | Current rows changed |
+| --- | ---: | ---: | ---: | ---: |
+| Create | 300 | 100 | 100 | 100 |
+| Complete | 200 | 100 | 100 | 100 |
+| Replay completion | 200 | 200 | 100 | 0 |
+
+Verify with `scripts/test-backlog.tsx` and `scripts/test-backlog-agent.ts`. In staging, open two views of the same project and one different project. Complete a task and verify that only the second view reloads its list. Replay the request and confirm that the completion time stays fixed. Check an unauthorized import, a disabled workspace and a scan after a binding is removed.
+
+### Verify a deployment
+
+Run `node scripts/check-deployment.mjs https://workgraph.space` for production or supply a preview origin. Use Node 24 with `NODE_USE_ENV_PROXY=1` if the network requires an environment proxy. This is an on-demand check with no credentials. It requests the homepage twice, checks that the second visit hits the cache, verifies public access to privacy and terms, and checks that signed-out dashboard and workspace API requests redirect to WorkOS. It never follows a redirect. Exit 0 means the checks passed, 1 indicates unexpected route behavior and 2 indicates an inaccessible target. A Vercel sign-in redirect requires a separate authenticated preview review. Check route-level CPU, memory duration and invocation counts separately in Vercel.
