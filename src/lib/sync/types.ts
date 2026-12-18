@@ -13,12 +13,15 @@ export interface WorkItemInput {
   updated_at: string | null;
 }
 
+export const JIRA_ENRICH_LIMIT = 25;
+
 export interface SyncResult {
   source: string;
   itemsSynced: number;
   itemsUpdated: number;
   itemsSkipped: number;
   changedJiraRefs?: string[];
+  changedJiraIds?: string[];
   errors: string[];
 }
 

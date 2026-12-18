@@ -1,64 +1,58 @@
-import {parseEmailAddress} from '../enrichment/address';
+import { isDeepStrictEqual } from 'node:util';
 import { v4 as uuid } from 'uuid';
+import { parseEmailAddress } from '../enrichment/address';
 import { ensureSchemaAsync } from '../db/init-schema-async';
-import { getLibsqlDb } from '../db/libsql';
-import { diffFields, createVersionRecord } from './versioning';
-import type { WorkItemInput, SyncResult } from './types';
+import { ingestStore } from '../db/stores';
+import type { ItemWrite, LinkRowInput } from '../db/ingest-store';
+import { jiraIdentity } from './identity';
+import { diffFields } from './versioning';
+import { JIRA_ENRICH_LIMIT, type WorkItemInput, type SyncResult } from './types';
 
-export interface LinkRowInput {
-  from: { source: string; source_id: string };
-  to: { source: string; source_id: string };
-  link_type: string;
-  confidence?: number;
-}
+export type { LinkRowInput } from '../db/ingest-store';
 
-let _initPromise: Promise<void> | null = null;
-async function ensureInit(): Promise<void> {
-  if (!_initPromise) _initPromise = ensureSchemaAsync();
-  return _initPromise;
-}
+// Bound each database request. Link lookup sends only IDs, even when callers
+// provide complete work items as endpoints.
+const LINK_PAGE = 250;
+const ITEM_PAGE = 32;
+const PAGE_BYTES = 512 * 1024;
 
-/**
- * Resolve (source, source_id) pairs to work_items.id and insert into the links
- * table. Idempotent — uses a deterministic id, INSERT OR IGNORE on collision.
- */
-export async function ingestLinks(
-  links: LinkRowInput[],
-  workspaceId = 'default',
-): Promise<{ inserted: number; skipped: number }> {
-  await ensureInit();
-  const db = getLibsqlDb();
-
+export async function ingestLinks(links: LinkRowInput[], workspaceId = 'default') {
+  await ensureSchemaAsync();
   let inserted = 0;
-  let skipped = 0;
-
-  for (const l of links) {
-    const src = await db
-      .prepare('SELECT id FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?')
-      .get<{ id: string }>(workspaceId, l.from.source, l.from.source_id);
-    const tgt = await db
-      .prepare('SELECT id FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?')
-      .get<{ id: string }>(workspaceId, l.to.source, l.to.source_id);
-    if (!src || !tgt || src.id === tgt.id) {
-      skipped++;
-      continue;
-    }
-    const linkId = `${src.id}::${l.link_type}::${tgt.id}`;
-    const r = await db
-      .prepare(
-        'INSERT OR IGNORE INTO links (id, source_item_id, target_item_id, link_type, confidence) VALUES (?, ?, ?, ?, ?)',
-      )
-      .run(linkId, src.id, tgt.id, l.link_type, l.confidence ?? 1.0);
-    if (r.changes > 0) inserted++;
-    else skipped++;
+  for (let i = 0; i < links.length; i += LINK_PAGE) {
+    inserted += await ingestStore.link(workspaceId, links.slice(i, i + LINK_PAGE));
   }
-  return { inserted, skipped };
+  return { inserted, skipped: links.length - inserted };
 }
 
-export async function ingestItems(items: WorkItemInput[], workspaceId = 'default', changesOut?: Set<string> | Map<string,WorkItemInput>): Promise<SyncResult> {
-  await ensureInit();
-  const db = getLibsqlDb();
+function externalKey(item: Pick<WorkItemInput, 'source' | 'source_id'>) {
+  return JSON.stringify([item.source, item.source_id]);
+}
 
+function parseMetadata(value: string | null): WorkItemInput['metadata'] {
+  try {
+    return value ? JSON.parse(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+function eligibleTicket(item: WorkItemInput) {
+  return (
+    item.source === 'jira' &&
+    item.metadata?.placeholder !== true &&
+    item.item_type !== 'project' &&
+    item.item_type !== 'project_hub' &&
+    !item.source_id.startsWith('project:')
+  );
+}
+
+export async function ingestItems(
+  items: WorkItemInput[],
+  workspaceId = 'default',
+  changesOut?: Set<string> | Map<string, WorkItemInput>,
+): Promise<SyncResult> {
+  await ensureSchemaAsync();
   const result: SyncResult = {
     source: items[0]?.source || 'unknown',
     itemsSynced: 0,
@@ -66,115 +60,160 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
     itemsSkipped: 0,
     errors: [],
   };
+  const aliases = new Set(
+    items.some((i) => i?.source === 'jira')
+      ? (await ingestStore.aliases(workspaceId)).map((a) => a.trim().toLowerCase()).filter(Boolean)
+      : [],
+  );
+  const projects = new Set<string>();
+  const tickets = new Map<string, number>();
+  const rememberRef = (metadata: WorkItemInput['metadata']) => {
+    const ref = metadata?.project ?? metadata?.entity_key;
+    if (typeof ref === 'string' && ref.trim()) projects.add(ref.trim());
+  };
 
-  const changedJiraRefs = new Set<string>();
-  for (const input of items) {
-    try {
-      // Normalize before comparing with the previous enriched Gmail record.
-      const item = input.source==='gmail'
-        ? {...input,author:parseEmailAddress(input.author)?.email ?? input.author}
-        : input;
-      const changed = (id:string) => {
-        if (item.source === 'jira') {
-          const recordRef = (metadata: WorkItemInput['metadata']) => {
-            const ref = metadata?.project ?? metadata?.entity_key;
-            if (typeof ref === 'string' && ref.trim()) changedJiraRefs.add(ref.trim());
-          };
-          recordRef(item.metadata);
-          // A move can also change the previous project's totals.
-          if (existing?.metadata && existing.metadata !== metadataStr) {
-            try { recordRef(JSON.parse(existing.metadata)); } catch { /* legacy metadata */ }
-          }
-        }
-        if (changesOut instanceof Map) changesOut.set(id,item);
-        else changesOut?.add(id);
-      };
-      const existing = (await db
-        .prepare(
-          'SELECT id, title, body, status, priority, author, url, metadata FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?',
-        )
-        .get(workspaceId, item.source, item.source_id)) as
-        | {
-            id: string;
-            title: string;
-            body: string | null;
-            status: string | null;
-            priority: string | null;
-            author: string | null;
-            url: string | null;
-            metadata: string | null;
-          }
-        | undefined;
-      const metadataStr = item.metadata ? JSON.stringify(item.metadata) : null;
-
-      if (!existing) {
-        const id = uuid();
-        await db
-          .prepare(
-            `INSERT INTO work_items (id, workspace_id, source, source_id, item_type, title, body, author, status, priority, url, metadata, created_at, updated_at, synced_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-          )
-          .run(
-            id,
-            workspaceId,
-            item.source,
-            item.source_id,
-            item.item_type,
-            item.title,
-            item.body,
-            item.author,
-            item.status,
-            item.priority,
-            item.url,
-            metadataStr,
-            item.created_at,
-            item.updated_at,
-          );
-        changed(id);
-        result.itemsSynced++;
-      } else {
-        const incoming = {
-          title: item.title,
-          body: item.body,
-          status: item.status,
-          priority: item.priority,
-          author: item.author,
-          url: item.url,
-          metadata: metadataStr,
-        };
-        const changes = diffFields(existing, incoming);
-
-        if (changes) {
-          await createVersionRecord(existing.id, changes, existing);
-          await db
-            .prepare(
-              `UPDATE work_items SET title = ?, body = ?, author = ?, status = ?, priority = ?, url = ?, metadata = ?, updated_at = ?, synced_at = datetime('now')
-               WHERE workspace_id = ? AND source = ? AND source_id = ?`,
-            )
-            .run(
-              item.title,
-              item.body,
-              item.author,
-              item.status,
-              item.priority,
-              item.url,
-              metadataStr,
-              item.updated_at,
-              workspaceId,
-              item.source,
-              item.source_id,
-            );
-          changed(existing.id);
-          result.itemsUpdated++;
-        } else {
-          result.itemsSkipped++;
-        }
-      }
-    } catch (err: any) {
-      result.errors.push(`${input.source_id}: ${err.message}`);
+  function committed(write: ItemWrite) {
+    const { item, id, previous, changes } = write;
+    if (previous && !changes) {
+      result.itemsSkipped++;
+      return;
     }
+    if (previous) result.itemsUpdated++;
+    else result.itemsSynced++;
+    if (eligibleTicket(item)) {
+      rememberRef(item.metadata);
+      if (previous) rememberRef(parseMetadata(previous.metadata));
+      if (write.reclassify) tickets.set(id, Date.parse(item.updated_at || item.created_at) || 0);
+    }
+    if (changesOut instanceof Map) changesOut.set(id, item);
+    else changesOut?.add(id);
   }
 
-  if (changedJiraRefs.size) result.changedJiraRefs = [...changedJiraRefs];
+  // A page has at most one outstanding write per external ID. A second
+  // version in the same import reads the committed state from the first.
+  async function processPage(page: WorkItemInput[], retry = true): Promise<void> {
+    const existing = await ingestStore.existing(workspaceId, page);
+    const byKey = new Map(existing.map((row) => [externalKey(row), row]));
+    const writes: ItemWrite[] = [];
+    for (const item of page) {
+      const previous = byKey.get(externalKey(item));
+      const metadata = item.metadata ? JSON.stringify(item.metadata) : null;
+      if (!previous) {
+        writes.push({ item, id: uuid(), metadata, reclassify: eligibleTicket(item) });
+        continue;
+      }
+      if (
+        (item.source === 'jira' && item.metadata?.placeholder === true) ||
+        (previous.updated_at &&
+          item.updated_at &&
+          Date.parse(previous.updated_at) > Date.parse(item.updated_at))
+      ) {
+        result.itemsSkipped++;
+        continue;
+      }
+      const changes = diffFields(previous, item, metadata);
+      if (!changes) {
+        const before = parseMetadata(previous.metadata);
+        if (
+          item.source !== 'jira' ||
+          (before?.is_mine === item.metadata?.is_mine &&
+            before?.assigned_to_me === item.metadata?.assigned_to_me)
+        ) {
+          result.itemsSkipped++;
+          continue;
+        }
+      }
+      // Only the fields used by the classification prompt can invalidate it.
+      const reclassify =
+        eligibleTicket(item) &&
+        !!(
+          changes?.title ||
+          changes?.item_type ||
+          (changes?.body && previous.body?.slice(0, 8000) !== item.body?.slice(0, 8000)) ||
+          parseMetadata(previous.metadata)?.placeholder === true
+        );
+      writes.push({ item, id: previous.id, metadata, previous, changes: changes ?? undefined, reclassify });
+    }
+    if (!writes.length) return;
+    let accepted: boolean[];
+    try {
+      accepted = await ingestStore.commit(workspaceId, writes);
+    } catch (error) {
+      // Keep failures local without retrying a whole page against a down service.
+      if (writes.length > 1 && /SQLITE_CONSTRAINT|constraint failed/i.test(String(error))) {
+        const half = Math.ceil(writes.length / 2);
+        await processPage(
+          writes.slice(0, half).map((w) => w.item),
+          retry,
+        );
+        await processPage(
+          writes.slice(half).map((w) => w.item),
+          retry,
+        );
+      } else {
+        for (const { item } of writes) result.errors.push(`${item.source_id}: ${String(error)}`);
+      }
+      return;
+    }
+    const conflicts: WorkItemInput[] = [];
+    writes.forEach((write, i) => {
+      if (accepted[i]) committed(write);
+      else if (retry) conflicts.push(write.item);
+      else result.errors.push(`${write.item.source_id}: concurrent import`);
+    });
+    if (conflicts.length) await processPage(conflicts, false);
+  }
+
+  const page = new Map<string, WorkItemInput>();
+  let bytes = 0;
+  async function flush() {
+    if (!page.size) return;
+    await processPage([...page.values()]);
+    page.clear();
+    bytes = 0;
+  }
+  for (const input of items) {
+    if (
+      !input ||
+      !input.source ||
+      !input.source_id ||
+      !input.item_type ||
+      typeof input.title !== 'string' ||
+      !input.created_at
+    ) {
+      result.errors.push(`${input?.source_id ?? 'unknown'}: missing required fields`);
+      continue;
+    }
+    const item =
+      input.source === 'gmail'
+        ? { ...input, author: parseEmailAddress(input.author)?.email ?? input.author }
+        : input.source === 'jira'
+          ? jiraIdentity(input, aliases)
+          : input;
+    const key = externalKey(item);
+    const prior = page.get(key);
+    // Jira emits the same synthetic project for every child, with a new
+    // creation timestamp. Avoid flushing a database page for each repeat.
+    if (
+      prior &&
+      item.source === 'jira' &&
+      (item.metadata?.placeholder === true ||
+        (item.item_type === 'project' && isDeepStrictEqual(prior, { ...item, created_at: prior.created_at })))
+    ) {
+      result.itemsSkipped++;
+      continue;
+    }
+    const size = Buffer.byteLength(JSON.stringify(item));
+    if (prior || page.size >= ITEM_PAGE || bytes + size > PAGE_BYTES) await flush();
+    page.set(key, item);
+    bytes += size;
+  }
+  await flush();
+  if (projects.size) result.changedJiraRefs = [...projects];
+  if (tickets.size)
+    result.changedJiraIds = [...tickets]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, JIRA_ENRICH_LIMIT)
+      .map(([id]) => id);
   return result;
 }

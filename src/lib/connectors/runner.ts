@@ -67,7 +67,7 @@ export async function lastSyncedAtByBucket(
     .prepare(
       `SELECT json_extract(metadata, '$.${bucketKey}') as bucket, MAX(updated_at) as updated
        FROM work_items
-       WHERE workspace_id = ? AND source = ? AND json_extract(metadata, '$.${bucketKey}') IS NOT NULL
+       WHERE workspace_id = ? AND source = ? AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.${bucketKey}') END IS NOT NULL
        GROUP BY bucket`,
     )
     .all<{ bucket: string | null; updated: string | null }>(workspaceId, source);

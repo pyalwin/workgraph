@@ -3,11 +3,9 @@ import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import { runConnectorSync } from '@/lib/connectors/sync-runner';
 import { reapStaleSyncs } from '@/lib/connectors/config-store';
-import { recomputeIsMineForSource } from '@/lib/sync/identity';
-import { enrichItemFully } from '@/lib/sync/enrich-rich';
+import { JIRA_ENRICH_LIMIT } from '@/lib/sync/types';
+import { enrichJiraGroup } from '@/lib/sync/enrich-rich';
 import { inngest } from '../client';
-
-const ENRICH_BATCH = 25;
 
 interface ConnectorConfigRow {
   workspaceId: string;
@@ -33,10 +31,7 @@ export const jiraSyncTick = inngest.createFunction(
   {
     id: 'connector-sync-tick',
     name: 'Connectors · explicit sync request',
-    triggers: [
-      { event: 'workgraph/jira.sync.tick' },
-      { event: 'workgraph/connector.sync.tick' },
-    ],
+    triggers: [{ event: 'workgraph/jira.sync.tick' }, { event: 'workgraph/connector.sync.tick' }],
   },
   async ({ step }) => {
     const reaped = await step.run('reap-stale-syncs', () => reapStaleSyncs());
@@ -93,6 +88,7 @@ export const jiraSyncWorkspace = inngest.createFunction(
     const slot = data.slot;
     const since = data.since ?? null;
 
+    if (!workspaceId || !slot) return { skipped: 'missing workspace or slot' };
     const syncResult = await step.run('run-sync', async () => {
       const result = await runConnectorSync(workspaceId, slot, 'jira', { since });
       return {
@@ -101,6 +97,7 @@ export const jiraSyncWorkspace = inngest.createFunction(
         itemsUpdated: result.itemsUpdated,
         itemsSkipped: result.itemsSkipped,
         changedJiraRefs: result.changedJiraRefs ?? [],
+        changedJiraIds: result.changedJiraIds ?? [],
         errors: result.errors,
       };
     });
@@ -112,53 +109,34 @@ export const jiraSyncWorkspace = inngest.createFunction(
       );
     }
 
-    if (!syncResult.itemsSynced && !syncResult.itemsUpdated) return {workspaceId, slot, sync: syncResult};
+    if (!syncResult.itemsSynced && !syncResult.itemsUpdated) return { workspaceId, slot, sync: syncResult };
     await step.sendEvent('scan-changed-workspace', {
-      name: 'workgraph/anomalies.scan', data: {workspaceId},
+      name: 'workgraph/anomalies.scan',
+      data: { workspaceId },
     });
 
-    const enriched = await step.run('enrich-changed-items', async () => {
-      await ensureSchemaAsync();
-      const db = getLibsqlDb();
-      const rows = await db
-        .prepare(
-          `SELECT id FROM work_items
-           WHERE workspace_id=? AND source = 'jira'
-             AND (enriched_at IS NULL OR enriched_at < COALESCE(updated_at, created_at))
-           ORDER BY COALESCE(updated_at, created_at) DESC
-           LIMIT ?`,
-        )
-        .all<{ id: string }>(workspaceId, ENRICH_BATCH);
-
-      let ok = 0;
-      let failed = 0;
-      for (const r of rows) {
-        const result = await enrichItemFully(r.id, workspaceId);
-        if (result.ok) ok++;
-        else failed++;
-      }
-      return { ok, failed, total: rows.length };
-    });
-
-    await step.run('recompute-is-mine', async () => {
-      const db = getLibsqlDb();
-      const row = await db
-        .prepare(
-          `SELECT auth_user_id FROM workspace_user_aliases
-           WHERE workspace_id = ? LIMIT 1`,
-        )
-        .get<{ auth_user_id: string }>(workspaceId);
-      if (!row) return { skipped: 'no-aliases' };
-      return recomputeIsMineForSource(workspaceId, row.auth_user_id, 'jira');
-    });
+    // The import has already applied owner aliases. Only its committed
+    // ticket IDs are eligible for paid work, never unrelated pending rows.
+    const ids = (syncResult.changedJiraIds ?? []).slice(0, JIRA_ENRICH_LIMIT);
+    const enriched = { ok: 0, failed: 0, total: ids.length };
+    // Checkpoint a small group at a time. Only counts travel
+    // through Inngest, and completed records are skipped on a step retry.
+    for (let i = 0; i < ids.length; i += 3) {
+      const successes = await step.run(`enrich-batch-${i}`, () =>
+        enrichJiraGroup(ids.slice(i, i + 3), workspaceId),
+      );
+      enriched.ok += successes;
+    }
+    enriched.failed = ids.length - enriched.ok;
 
     const projects = await step.run('changed-projects', () =>
-      projectStore.changedProjects(workspaceId, syncResult.changedJiraRefs));
-    const refreshes = projects.flatMap(({projectKey, hasReadme, hasOkrs}) => {
-      const data = {workspaceId, projectKey};
-      const events = [{name:'workgraph/project.action-items.refresh',data}];
-      if (!hasReadme) events.push({name:'workgraph/project.readme.refresh',data});
-      else if (!hasOkrs) events.push({name:'workgraph/project.okrs.refresh',data});
+      projectStore.changedProjects(workspaceId, syncResult.changedJiraRefs ?? []),
+    );
+    const refreshes = projects.flatMap(({ projectKey, hasReadme, hasOkrs }) => {
+      const data = { workspaceId, projectKey };
+      const events = [{ name: 'workgraph/project.action-items.refresh', data }];
+      if (!hasReadme) events.push({ name: 'workgraph/project.readme.refresh', data });
+      else if (!hasOkrs) events.push({ name: 'workgraph/project.okrs.refresh', data });
       return events;
     });
     if (refreshes.length) await step.sendEvent('refresh-changed-projects', refreshes);
@@ -196,8 +174,8 @@ export const jiraSyncWorkspace = inngest.createFunction(
       sync: syncResult,
       enriched,
       projectsRefreshed: projects.length,
-      readmesSeeded: projects.filter(p=>!p.hasReadme).length,
-      okrsSeeded: projects.filter(p=>p.hasReadme && !p.hasOkrs).length,
+      readmesSeeded: projects.filter((p) => !p.hasReadme).length,
+      okrsSeeded: projects.filter((p) => p.hasReadme && !p.hasOkrs).length,
       trailsFannedOut: githubSlots.length,
     };
   },

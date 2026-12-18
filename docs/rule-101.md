@@ -115,3 +115,20 @@ Run `npx tsx scripts/benchmark-anomalies.ts` with Node 24. The in-memory fixture
 | Unchanged replay | 2,603 | 1 | 2,100 | 0 | 3,743 | 101 |
 
 Run `npx tsx --test scripts/test-anomalies.ts scripts/test-connector-policy.ts`. Verify signed-out rejection, matching keys in two workspaces, disabled owners, query plans, independent alerts, concurrent clicks and forced rollback. Test a real authorized Jira submission separately in staging.
+
+## Connector ingestion and classification
+
+An import reads owner aliases once for Jira and applies them before comparison. Replays ignore metadata key order and derived assignment flags. A change to a local assignment flag alone updates the flag without creating source history or starting downstream jobs. Jira placeholders cannot replace real records. Out-of-order older versions are skipped when both timestamps are valid. Ownership, source and external ID select each item and both endpoints of each link. Pages hold at most 32 items with a 512 KiB input target, or one larger item. Links are grouped in batches of 250. A source update and its version commit together with an optimistic check and one bounded retry on conflict.
+
+The Jira worker receives up to 25 committed ticket IDs, prioritizing recent records. Only new tickets or changes to the classification input qualify. The worker processes three at a time with one prompt per group. A project move also refreshes the old project. Status and assignment updates can affect alerts and project summaries without invalidating the individual text classification. Overflow remains pending for explicit processing. The worker checks active ownership and pending status before generation and checks the input again when committing the summary, labels, mentions and signals. A superseded result cannot replace newer text.
+
+### Ingestion benchmark
+
+Run `npx tsx scripts/benchmark-ingest.ts` on Node 24. The disposable fixture uses 1,000 Jira tickets, one owner alias and 999 links. The baseline at 06b9abb includes the old assignment pass. Calls count client execute and batch invocations. Row changes include history and links. These local timings exclude provider APIs, models, hosted network and cross-reference scoring.
+
+| Pass | Previous calls | Current calls | Previous rows changed | Current rows changed | Previous ms | Current ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial | 5,999 | 69 | 2,999 | 1,999 | 941 | 171 |
+| Identical replay | 6,999 | 37 | 3,000 | 0 | 1,153 | 36 |
+
+Run `npx tsx --test scripts/test-ingest.ts` for duplicate and stale deliveries, overlapping source IDs, a forced rollback of both ingestion and enrichment, owner-only assignment and indexed endpoint lookups. Stage with representative payload sizes and a real libSQL connection to verify transport limits and transaction behavior.

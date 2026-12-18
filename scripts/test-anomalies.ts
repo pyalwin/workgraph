@@ -10,7 +10,7 @@ import {
   resolveProjectHubId,
   resolveProjectKeyForAnomaly,
 } from '../src/lib/anomaly-actions';
-import { persistItemSignals } from '../src/lib/sync/enrich-rich';
+import { jiraEnrichmentStore } from '../src/lib/db/stores';
 
 test('one indexed scan isolates overlapping projects, skips replay writes and preserves independent findings', async (t) => {
   process.env.DATABASE_URL = 'file::memory:';
@@ -79,9 +79,20 @@ test('one indexed scan isolates overlapping projects, skips replay writes and pr
     (await loadAnomalyEvidence(foreign)).map((i) => i.id),
     ['i0'],
   );
-  await persistItemSignals('i0', 'a', 'jira', [
-    { kind: 'deadline_risk', severity: 0.5, evidence: 'Check deadline' },
-  ]);
+  const candidate = await jiraEnrichmentStore.pending('a', 'i0');
+  assert.ok(candidate);
+  assert.equal(
+    await jiraEnrichmentStore.save('a', candidate, {
+      summary: 'Test',
+      trace_role: null,
+      substance: null,
+      topics: [],
+      goals: ['goal'],
+      entities: [],
+      anomaly_signals: [{ kind: 'deadline_risk', severity: 0.5, evidence: 'Check deadline' }],
+    }),
+    true,
+  );
   assert.equal((await find('churning')).length, 1);
   const churning = (await find('churning'))[0].id;
   assert.equal(await resolveProjectKeyForAnomaly((await loadAnomaly('a', churning))!), 'OPS');

@@ -9,8 +9,7 @@
  * the auth user appears in the item's metadata.assignees_raw /
  * reporters_raw fields, OR matches the item's `author`.
  */
-import { v4 as uuid } from 'uuid';
-import { getLibsqlDb } from '../db/libsql';
+import type { WorkItemInput } from './types';
 
 export interface AuthIdentity {
   id: string;
@@ -21,14 +20,6 @@ export interface AuthIdentity {
 
 function normalizeAlias(alias: string): string {
   return alias.trim().toLowerCase();
-}
-
-export async function getUserAliases(workspaceId: string, authUserId: string): Promise<Set<string>> {
-  const db = getLibsqlDb();
-  const rows = await db
-    .prepare(`SELECT alias FROM workspace_user_aliases WHERE workspace_id = ? AND auth_user_id = ?`)
-    .all<{ alias: string }>(workspaceId, authUserId);
-  return new Set(rows.map((r) => normalizeAlias(r.alias)));
 }
 
 export function authAliases(identity: AuthIdentity): string[] {
@@ -45,45 +36,15 @@ export function authAliases(identity: AuthIdentity): string[] {
   return [...new Set(Array.from(candidates, normalizeAlias).filter(Boolean))];
 }
 
-export async function recomputeIsMineForSource(
-  workspaceId: string,
-  authUserId: string,
-  source: string,
-): Promise<{ updated: number }> {
-  const aliases = await getUserAliases(workspaceId, authUserId);
-  if (aliases.size === 0) return { updated: 0 };
-
-  const db = getLibsqlDb();
-  const items = await db
-    .prepare(`SELECT id, author, metadata FROM work_items WHERE source = ? AND workspace_id=?`)
-    .all<{ id: string; author: string | null; metadata: string | null }>(source, workspaceId);
-
-  let updated = 0;
-
-  for (const item of items) {
-    let meta: any;
-    try {
-      meta = item.metadata ? JSON.parse(item.metadata) : {};
-    } catch {
-      meta = {};
-    }
-
-    const haystack: string[] = [];
-    if (item.author) haystack.push(item.author);
-    if (Array.isArray(meta.assignees_raw)) haystack.push(...meta.assignees_raw.filter(Boolean));
-    if (Array.isArray(meta.reporters_raw)) haystack.push(...meta.reporters_raw.filter(Boolean));
-
-    const normalized = haystack.map(normalizeAlias);
-    const isMine = normalized.some((h) => aliases.has(h));
-    const assignedToMe = item.author ? aliases.has(normalizeAlias(item.author)) : false;
-
-    if (meta.is_mine !== isMine || meta.assigned_to_me !== assignedToMe) {
-      meta.is_mine = isMine;
-      meta.assigned_to_me = assignedToMe;
-      await db.prepare(`UPDATE work_items SET metadata = ? WHERE id = ?`).run(JSON.stringify(meta), item.id);
-      updated++;
-    }
-  }
-
-  return { updated };
+/** Resolve assignment from the authenticated owner's aliases before ingestion.
+ * Connector payloads cannot supply their own assignment flags. */
+export function jiraIdentity(item: WorkItemInput, aliases: ReadonlySet<string>): WorkItemInput {
+  const metadata = { ...item.metadata };
+  const matches = (value: unknown) => typeof value === 'string' && aliases.has(normalizeAlias(value));
+  const includesAlias = (value: unknown) => Array.isArray(value) && value.some(matches);
+  const assigned = matches(item.author);
+  metadata.is_mine =
+    assigned || includesAlias(metadata.assignees_raw) || includesAlias(metadata.reporters_raw);
+  metadata.assigned_to_me = assigned;
+  return { ...item, metadata };
 }
