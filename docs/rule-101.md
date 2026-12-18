@@ -163,3 +163,9 @@ Run `npx tsx scripts/benchmark-workspace-shell.ts` with Node 24. The fixture has
 | 4,096 | 4 | 1 | 24,561 | 1,023 |
 
 The browser fixture covers the provider, onboarding and suggestions using simulated DOM events. Twenty focus and online events while connecting make one token request. Twenty refresh events during a connector read produce a single trailing read. Check an authenticated production browser separately, including AuthKit session checks, realtime catch-up and provider-specific callbacks.
+
+### Unchanged Google deliveries
+
+Run `npx tsx scripts/benchmark-briefing.ts` with Node 24. In a local simulation of 100 unchanged automatic refreshes after debounce, libSQL calls fell from 200 to 100. Row writes and notifications each fell from 100 to zero. Both versions made 200 simulated Google reads and zero generation calls. Changed snapshots still produced one write and one notification each. A disabled workspace made no provider calls. This fixture stubs generation and bypasses model quota accounting. It measures worker behavior, not production spend.
+
+A manual request or recovery still confirms success even when the digest matches. The visible timestamp describes the last recorded confirmation. Each renewal event carries its connection generation and deadline. Schema 010 removes the unused index for scanning all deadlines. See [schema review](schema-review.md) for the upgrade and measurements.

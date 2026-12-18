@@ -8,3 +8,4 @@ export { libsqlIngest as ingestStore } from './libsql-ingest';
 export { libsqlJiraEnrichment as jiraEnrichmentStore } from './libsql-jira-enrichment';
 export { libsqlEntities as entityStore } from './libsql-entities';
 export { libsqlWorkspaceShell as workspaceShellStore } from './libsql-workspace-shell';
+export { libsqlBriefing as briefingStore } from './libsql-briefing';

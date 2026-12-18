@@ -1,5 +1,5 @@
 {
-  "version": "009-workspace-labels",
+  "version": "010-event-renewal",
   "schema": {
     "index idx_action_items_assignee": "CREATE INDEX idx_action_items_assignee ON action_items(assignee)",
     "index idx_action_items_source": "CREATE INDEX idx_action_items_source ON action_items(source_item_id)",
@@ -22,7 +22,6 @@
     "index idx_almanac_sections_doc": "CREATE INDEX idx_almanac_sections_doc ON almanac_doc_sections(doc_id, ordinal)",
     "index idx_anomalies_open": "CREATE INDEX idx_anomalies_open ON anomalies(workspace_id, resolved_at, dismissed_by_user)",
     "index idx_anomalies_workspace": "CREATE INDEX idx_anomalies_workspace ON anomalies(workspace_id)",
-    "index idx_briefing_renew": "CREATE INDEX idx_briefing_renew ON google_briefings(renew_at)",
     "index idx_chat_messages_thread": "CREATE INDEX idx_chat_messages_thread ON chat_messages(thread_id, sequence)",
     "index idx_chat_threads_updated": "CREATE INDEX idx_chat_threads_updated ON chat_threads(updated_at DESC)",
     "index idx_chat_threads_workspace": "CREATE INDEX idx_chat_threads_workspace ON chat_threads(workspace_id)",

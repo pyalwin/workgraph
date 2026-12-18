@@ -21,7 +21,7 @@ test('Google briefing lifecycle with isolated test data', async t => {
     GOOGLE_BRIEFING_ENABLED: 'true', OAUTH_GOOGLE_CLIENT_ID: 'test', OAUTH_GOOGLE_CLIENT_SECRET: 'test',
     OAUTH_REDIRECT_BASE_URL: 'https://test.example', GOOGLE_GMAIL_TOPIC: 'test',
     GOOGLE_PUSH_SUBSCRIPTION: 'test', GOOGLE_PUSH_SERVICE_ACCOUNT: 'test', AI_GATEWAY_API_KEY: 'test',
-    WORKGRAPH_LEGACY_MAIL_WORKSPACE: 'a',
+    WORKGRAPH_LEGACY_MAIL_WORKSPACE: 'a', INNGEST_SIGNING_KEY:'test', INNGEST_EVENT_KEY:'test',
   });
   await prepareSchemaAsync();
   const db = getLibsqlDb();
@@ -34,6 +34,7 @@ test('Google briefing lifecycle with isolated test data', async t => {
   let stops = 0;
   let sent = 0;
   let queueDown = false;
+  const notifications=t.mock.method(inngest.realtime,'publish',async()=>{});
   const deliveries = new Set<string>();
   t.mock.method(inngest, 'send', async (event: { id: string; data: object }) => {
     assert.deepEqual(Object.keys(event.data), sent ? ['generation'] : ['generation','deadline']);
@@ -77,8 +78,16 @@ test('Google briefing lifecycle with isolated test data', async t => {
     return [{ text: 'Test suggestion', href: sources[0].href, title: 'Gmail' }];
   });
   await refresh();
+  const changes=()=>db.prepare('SELECT total_changes() n').get();
+  const unchanged=await changes();
+  const first=await readBriefing('a','alice');
+  assert.ok(first && first!=='unchanged');
+  notifications.mock.resetCalls();
   await refresh();
   assert.equal(calls, 1);
+  assert.equal(notifications.mock.callCount(),0);
+  assert.deepEqual(await changes(),unchanged);
+  assert.equal(await readBriefing('a','alice',first.revision),'unchanged');
   assert.ok(calendar);
   const push = (token: string, seq = '123', state = 'exists') => POST(new Request('https://test.example/api/google/push', {
     method: 'POST', headers: {
@@ -153,9 +162,22 @@ test('Google briefing lifecycle with isolated test data', async t => {
   assert.equal(await request(now + manualCooldownMs), 'queued');
   assert.equal(sent, 6);
   assert.equal(reads, 3); // Only the worker may read Google.
+  notifications.mock.resetCalls();
+  await refresh(); // A queued manual check confirms unchanged input once.
+  await refresh();
+  assert.equal(calls,2);
+  assert.equal(notifications.mock.callCount(),1);
+  const confirmed=await readBriefing('a','alice',view.revision);
+  assert.ok(confirmed && confirmed!=='unchanged' && confirmed.last_success_at!>view.last_success_at!);
+  assert.equal((await db.prepare('SELECT content FROM google_briefings').get<{content:string}>())?.content,saved.content);
   await db.exec('UPDATE google_briefings SET last_success_at=123');
   snippet = 'Test outage';
   await assert.rejects(refreshBriefing(row.generation, async () => {throw new Error('private');}), /Briefing refresh failed/);
+  const failedOnce=await changes();
+  notifications.mock.resetCalls();
+  await assert.rejects(refreshBriefing(row.generation, async () => {throw new Error('private');}), /Briefing refresh failed/);
+  assert.deepEqual(await changes(),failedOnce);
+  assert.equal(notifications.mock.callCount(),0);
   const state = () => db.prepare('SELECT last_success_at,status,content FROM google_briefings')
     .get<{last_success_at:number;status:string;content:string}>();
   assert.equal((await state())?.last_success_at, 123);
@@ -171,9 +193,31 @@ test('Google briefing lifecycle with isolated test data', async t => {
   assert.equal((await state())?.status, 'ready');
   assert.ok((await state())!.last_success_at > 123);
   assert.equal(calls, 2);
+  assert.equal(reads,9);
+  // A newer completion and an ownership change both invalidate in-flight work.
+  notifications.mock.resetCalls();
+  snippet='older';
+  await refreshBriefing(row.generation,async()=>{
+    snippet='newer';
+    await refresh();
+    return [{title:'Gmail',href:'https://mail.google.com/',text:'Stale'}];
+  });
+  assert.equal(notifications.mock.callCount(),1);
+  const latest=await readBriefing('a','alice');
+  assert.ok(latest && latest!=='unchanged' && latest.items[0].text==='Test suggestion');
+  snippet='disabled in flight';
+  await refreshBriefing(row.generation,async()=>{
+    await db.exec("UPDATE workspace_config SET enabled=0 WHERE id='a'");
+    return [];
+  });
+  assert.equal(notifications.mock.callCount(),1);
+  await db.exec("UPDATE workspace_config SET enabled=1 WHERE id='a'");
+  assert.equal(await readBriefing('a','alice',latest.revision),'unchanged');
   await db.exec("UPDATE workspace_config SET enabled=0 WHERE id='a'");
+  assert.equal((await push(calendar.token,'126')).status,204);
+  assert.equal(sent,6);
   await refresh();
-  assert.equal(reads, 6);
+  assert.equal(reads,12);
   assert.equal(await readBriefing('a','alice'),null);
   assert.equal(await request(now + 2 * manualCooldownMs), 'unavailable');
   await disconnect('a', 'bob');

@@ -45,7 +45,7 @@ export function BriefingUpdates({workspace, initial}: {workspace:string; initial
     </p>)}
     <RefreshBriefing key={row.checked_at} />
     <form action="/api/google/disconnect" method="post" className="flex flex-wrap justify-between gap-2 text-sm text-slate-500">
-      <span>{row.last_success_at ? 'Last successful check ' + new Date(row.last_success_at).toUTCString() : 'No confirmed check time yet'}</span>
+      <span>{row.last_success_at ? 'Last confirmed refresh ' + new Date(row.last_success_at).toUTCString() : 'No confirmed check time yet'}</span>
       <button type="submit" className="underline">Disconnect and clear briefing</button>
     </form>
 

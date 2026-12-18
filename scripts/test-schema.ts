@@ -1,3 +1,4 @@
+import {briefingQueries} from '../src/lib/db/libsql-briefing';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -74,6 +75,24 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
       }
     }
   }
+  // 009 stored a global time index. Only the per-connection deadline
+  // survives. Guard against removing a different custom index by name.
+  await db.exec(`DELETE FROM workgraph_migrations;
+    INSERT INTO workgraph_migrations(version) VALUES ('009-workspace-labels');
+    INSERT INTO workspace_config(id,auth_user_id) VALUES ('timed','alice');
+    INSERT INTO google_briefings(workspace_id,owner,generation,mailbox_hash,refresh_enc,access_enc,access_expiry,renew_at)
+      VALUES ('timed','alice','grant','hash','refresh','access',0,123);
+    CREATE INDEX idx_briefing_renew ON google_briefings(status);`);
+  _resetSchemaInitForTests();
+  await assert.rejects(prepareSchemaAsync(),/Unexpected definition for idx_briefing_renew/);
+  await db.exec(`DROP INDEX idx_briefing_renew;
+    CREATE INDEX idx_briefing_renew ON google_briefings(renew_at)`);
+  _resetSchemaInitForTests();
+  await prepareSchemaAsync();
+  assert.deepEqual(await catalog(),schema);
+  assert.equal((await db.prepare(briefingQueries.watch).get<{renew_at:number}>('grant',123))?.renew_at,123);
+  await db.exec("DELETE FROM workspace_config WHERE id='timed'");
+  assert.deepEqual(await db.prepare('SELECT * FROM google_briefings').all(),[]);
   // 008 may only advance after replacing both global uniqueness keys on a copy.
   await db.exec(`DELETE FROM workgraph_migrations;
     INSERT INTO workgraph_migrations(version) VALUES ('008-workspace-projects');
@@ -152,6 +171,17 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     const plan=await db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM ${table} WHERE workspace_id=?`)
       .all<{detail:string}>('pilot');
     assert.ok(plan.some(row=>row.detail.includes(`SEARCH ${table} USING INDEX ${index} (workspace_id=?)`)),JSON.stringify(plan));
+  }
+  for (const [sql,args,key] of [
+    [briefingQueries.watch,['grant',123],'generation'],
+    [briefingQueries.refresh,['grant'],'generation'],
+    [briefingQueries.gmail,['hash'],'mailbox_hash'],
+    [briefingQueries.calendar,['chan','secret','resource'],'channel'],
+  ] as const) {
+    const plan=await db.prepare('EXPLAIN QUERY PLAN '+sql).all<{detail:string}>(...args);
+    assert.ok(plan.some(r=>r.detail.includes('SEARCH google_briefings USING INDEX sqlite_autoindex_google_briefings_') &&
+      r.detail.includes('('+key+'=?)')),JSON.stringify(plan));
+    assert.ok(plan.some(r=>r.detail.includes('SEARCH w USING INDEX') && r.detail.includes('(id=?)')),JSON.stringify(plan));
   }
   assert.deepEqual(await db.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.deepEqual(await db.prepare('PRAGMA integrity_check').all(),[{integrity_check:'ok'}]);

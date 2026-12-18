@@ -37,7 +37,6 @@ const DDL = `
     manual_at INTEGER,
     status TEXT NOT NULL DEFAULT 'pending'
   );
-  CREATE INDEX IF NOT EXISTS idx_briefing_renew ON google_briefings(renew_at);
   CREATE TABLE IF NOT EXISTS briefing_budget (
     workspace_id TEXT PRIMARY KEY REFERENCES workspace_config(id) ON DELETE CASCADE, day TEXT NOT NULL, calls INTEGER NOT NULL
   );
@@ -899,7 +898,7 @@ async function backfillWorkspaceScopedTables(db: ReturnType<typeof getLibsqlDb>)
   for (const sql of statements) await db.exec(sql);
 }
 
-export const SCHEMA_VERSION = '009-workspace-labels';
+export const SCHEMA_VERSION = '010-event-renewal';
 
 // Requests and background events may check readiness but never migrate.
 // A rejected check is not cached, so preparation can be retried separately.
@@ -932,7 +931,7 @@ async function checkSchema(allowMigration: boolean): Promise<void> {
     if (!allowMigration) {
       throw new Error('Database schema is not ready. Run scripts/prepare-schema.ts before routing traffic.');
     }
-    if (previous && !['008-workspace-projects', '007-manual-sync', '006-custom-rows',
+    if (previous && !['009-workspace-labels', '008-workspace-projects', '007-manual-sync', '006-custom-rows',
       '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership'].includes(previous)) {
       throw new Error('Unrecognized database version. Review migration history before proceeding.');
     }
@@ -1041,7 +1040,18 @@ async function checkSchema(allowMigration: boolean): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_dashboard_assignee
        ON action_items(state, LOWER(COALESCE(assignee,'')), source_item_id) WHERE state='open'`,
     ], 'write');
-    await db.prepare('INSERT OR IGNORE INTO workgraph_migrations (version) VALUES (?)').run(version);
+    // Only retire the known deadline scan index. A custom object using the
+    // same name must be reviewed before it can be removed.
+    const deadlineIndex = await db.prepare(
+      "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_briefing_renew'",
+    ).get<{sql:string}>();
+    if (deadlineIndex && !/^CREATE INDEX idx_briefing_renew ON google_briefings\s*\(\s*renew_at\s*\)$/i.test(deadlineIndex.sql)) {
+      throw new Error('Unexpected definition for idx_briefing_renew. Review before release.');
+    }
+    await db.raw.batch([
+      'DROP INDEX IF EXISTS idx_briefing_renew',
+      {sql:'INSERT OR IGNORE INTO workgraph_migrations (version) VALUES (?)',args:[version]},
+    ], 'write');
   })();
   // Don't cache a rejected promise — a transient DDL failure should not
   // permanently break every subsequent caller until the process restarts.
