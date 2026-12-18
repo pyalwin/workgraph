@@ -810,18 +810,6 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
     `ALTER TABLE agent_jobs ADD COLUMN next_retry_at TEXT`,
     `ALTER TABLE agent_jobs ADD COLUMN last_error TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_retry ON agent_jobs(status, next_retry_at, created_at)`,
-    // Founder preset rename: candidates → people (broader scope: covers
-    // team, advisors, contractors, alumni, etc. via a 'relationship' field
-    // in addition to candidate-pipeline rows). Move data + adjust foreign
-    // references in pipeline_links + synthetic work_items so the renamed
-    // table inherits everything seamlessly.
-    `ALTER TABLE candidates RENAME TO people`,
-    `ALTER TABLE people ADD COLUMN relationship TEXT`,
-    `UPDATE people SET relationship = 'candidate' WHERE relationship IS NULL`,
-    `CREATE INDEX IF NOT EXISTS idx_people_relationship ON people(relationship)`,
-    `UPDATE pipeline_links SET pipeline_table = 'people' WHERE pipeline_table = 'candidates'`,
-    `UPDATE work_items SET source_id = REPLACE(source_id, 'candidates:', 'people:') WHERE source = 'pipeline' AND source_id LIKE 'candidates:%'`,
-    `UPDATE work_items SET item_type = 'person' WHERE source = 'pipeline' AND item_type = 'candidate'`,
     `ALTER TABLE almanac_docs ADD COLUMN title TEXT`,
     `ALTER TABLE agents ADD COLUMN claude_available INTEGER`,
     `ALTER TABLE agents ADD COLUMN claude_version TEXT`,
@@ -980,11 +968,11 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '005-dashboard-indexes';
+    const version = '006-custom-rows';
     let previous: string | undefined;
     try {
       const applied = await db.prepare(
-        "SELECT version FROM workgraph_migrations WHERE version IN (?, '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
+        "SELECT version FROM workgraph_migrations WHERE version IN (?, '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
       ).get<{version: string}>(version);
       if (applied?.version === version) return;
       previous = applied?.version;
@@ -1006,7 +994,7 @@ export async function ensureSchemaAsync(): Promise<void> {
       complete = await backfillProjectConnectors(db);
       await backfillWorkspaceScopedTables(db);
     }
-    if (previous !== '004-briefing-recovery') {
+    if (!previous || previous === '003-item-ownership') {
       // Upgrade existing connections without repeating unrelated table migrations.
       const columns = await db.prepare('PRAGMA table_info(google_briefings)').all<{name:string}>();
       for (const name of ['last_success_at', 'manual_at']) {
@@ -1020,6 +1008,30 @@ export async function ensureSchemaAsync(): Promise<void> {
       // Older versions also set checked_at on failure. Only ready rows are reliable.
       await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
     }
+    // Legacy custom tables have no reliable owner. Keep them untouched.
+    await db.raw.batch([
+      `CREATE TABLE IF NOT EXISTS custom_rows (
+        workspace_id TEXT NOT NULL REFERENCES workspace_config(id) ON DELETE CASCADE,
+        table_id TEXT NOT NULL, row_id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),
+        match_key TEXT GENERATED ALWAYS AS (lower(CASE table_id
+          WHEN 'deals' THEN json_extract(data,'$.domain')
+          WHEN 'investors' THEN json_extract(data,'$.partner_email')
+          WHEN 'people' THEN json_extract(data,'$.email') END)) VIRTUAL,
+        PRIMARY KEY(workspace_id,table_id,row_id)
+      ) WITHOUT ROWID`,
+      `CREATE INDEX IF NOT EXISTS idx_custom_match ON custom_rows(workspace_id,table_id,match_key)
+        WHERE match_key IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS scoped_pipeline_links (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, pipeline_table TEXT NOT NULL,
+        pipeline_row_id TEXT NOT NULL, item_source TEXT NOT NULL, item_source_id TEXT NOT NULL,
+        match_reason TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 0.7,
+        created_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY(workspace_id,pipeline_table,pipeline_row_id)
+          REFERENCES custom_rows(workspace_id,table_id,row_id) ON DELETE CASCADE,
+        UNIQUE(workspace_id,pipeline_table,pipeline_row_id,item_source,item_source_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS idx_scoped_pipeline_item ON scoped_pipeline_links(workspace_id,item_source)',
+    ], 'write');
     // Follow the dashboard's ordering and filter expressions exactly. Keep
     // sparse indexes limited to rows that participate in active tracking.
     await db.raw.batch([

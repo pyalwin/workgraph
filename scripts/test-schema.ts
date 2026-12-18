@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
+import {getLibsqlDb} from '../src/lib/db/libsql';
+import {ensureSchemaAsync,_resetSchemaInitForTests} from '../src/lib/db/init-schema-async';
+import {matchSql} from '../src/lib/db/libsql-custom';
+
+test('application DDL stays in versioned migrations',()=>{
+  const ddl=/\b(?:create\s+(?:unique\s+)?(?:table|index|trigger|view)|alter\s+table|drop\s+(?:table|index|trigger|view))\s+(?:if\b|[a-z_]+\s*(?:\(|on\b|add\b|rename\b|;)|["`$])/i;
+  for(const file of readdirSync('src',{recursive:true,encoding:'utf8'})){
+    if(!/\.[jt]sx?$/.test(file)||['lib/db/init-schema-async.ts','lib/schema.ts'].includes(file)) continue;
+    assert.equal(ddl.test(readFileSync('src/'+file,'utf8')),false,file);
+  }
+});
+
+const snapshot='docs/schema-contract.json';
+const review='docs/schema-review.md';
+const planChecks:Record<string,[string,string[]]>={
+  idx_custom_match:[matchSql,['["acme.org"]','a','deals']],
+  idx_scoped_pipeline_item:['DELETE FROM scoped_pipeline_links WHERE item_source=? AND workspace_id=?',['gmail','a']],
+};
+
+test('schema contract, versioned upgrades, foreign keys and indexed tenant queries',async t=>{
+  process.env.DATABASE_URL='file::memory:';
+  await ensureSchemaAsync();
+  const db=getLibsqlDb();
+  t.after(()=>db.raw.close());
+  const catalog=async()=>Object.fromEntries((await db.prepare(`SELECT type,name,sql FROM sqlite_master
+    WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY type,name`).all<{type:string;name:string;sql:string}>())
+    .map(r=>[r.type+' '+r.name,r.sql]));
+  const schema=await catalog();
+  const version=(await db.prepare('SELECT version FROM workgraph_migrations ORDER BY version DESC LIMIT 1').get<{version:string}>())!.version;
+  const serialized=JSON.stringify({version,schema},null,2)+'\n';
+  if(process.env.WRITE_SCHEMA==='1' && !process.env.CI) writeFileSync(snapshot,serialized);
+  assert.equal(readFileSync(snapshot,'utf8')===serialized,true,'Schema drift. Review DDL, bump version and run npm run schema:snapshot');
+  assert.ok(readFileSync(review,'utf8').includes(version));
+  assert.ok(readFileSync('scripts/prepare-schema.ts','utf8').includes(version));
+  const base=process.env.SCHEMA_BASE;
+  if(base && !/^0+$/.test(base)){
+    assert.match(base,/^[0-9a-f]{40}$/);
+    const git=(...args:string[])=>execFileSync('git',args,{encoding:'utf8'});
+    const files=git('diff','--name-only',base,'HEAD').split('\n');
+    if(files.some(f=>['src/lib/db/schema.ts','src/lib/schema.ts','src/lib/db/init-schema-async.ts',snapshot].includes(f))){
+      assert.ok(files.includes(review),'Document migration, query plans, write costs and rollback');
+    }
+    if(git('ls-tree','--name-only',base,snapshot).trim()){
+      const old=JSON.parse(git('show',base+':'+snapshot));
+      if(JSON.stringify(old.schema)!==JSON.stringify(schema)){
+        assert.ok(parseInt(version,10)>parseInt(old.version,10),'Increment the schema version');
+        for(const [key,sql] of Object.entries(schema)){
+          if(key.startsWith('index ') && old.schema[key]!==sql)
+            assert.ok(planChecks[key.slice(6)],'Add an EXPLAIN case for '+key);
+        }
+      }
+    }
+  }
+  // Exercise the previous release path with legacy rows that cannot be safely attributed.
+  await db.exec(`DROP TABLE scoped_pipeline_links; DROP TABLE custom_rows;
+    DELETE FROM workgraph_migrations;
+    INSERT INTO workgraph_migrations(version) VALUES ('005-dashboard-indexes');
+    CREATE TABLE deals(id TEXT); INSERT INTO deals VALUES ('unassigned');`);
+  _resetSchemaInitForTests();
+  await ensureSchemaAsync();
+  assert.deepEqual(await db.prepare('SELECT * FROM deals').all(),[{id:'unassigned'}]);
+  assert.deepEqual(await db.prepare('SELECT * FROM custom_rows').all(),[]);
+  const upgraded=await catalog();
+  delete upgraded['table deals'];
+  assert.deepEqual(upgraded,schema);
+  for(const [index,[sql,args]] of Object.entries(planChecks)){
+    const plan=await db.prepare('EXPLAIN QUERY PLAN '+sql).all<{detail:string}>(...args);
+    assert.ok(plan.some(r=>r.detail.includes(index==='idx_custom_match'?'match_key=?':'item_source=?')),JSON.stringify(plan));
+    assert.ok(plan.some(r=>r.detail.includes('SEARCH ') && r.detail.includes(index+' ')),JSON.stringify(plan));
+  }
+  assert.deepEqual(await db.prepare('PRAGMA foreign_key_check').all(),[]);
+  assert.deepEqual(await db.prepare('PRAGMA integrity_check').all(),[{integrity_check:'ok'}]);
+
+});

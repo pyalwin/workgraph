@@ -8,10 +8,10 @@ async function prepare() {
   try {
     await ensureSchemaAsync();
     const version = await db.prepare(
-      "SELECT version FROM workgraph_migrations WHERE version='005-dashboard-indexes'",
+      "SELECT version FROM workgraph_migrations WHERE version='006-custom-rows'",
     ).get();
     if (!version) throw new Error('Schema initialization incomplete. Check the migration logs.');
-    console.log('Dashboard indexes ready');
+    console.log('Workgraph schema ready');
   } finally {
     db.raw.close();
   }

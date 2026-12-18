@@ -61,6 +61,7 @@ export async function cleanupSourceData(source: string, workspaceId: string): Pr
   await ensureSchemaAsync();
   const statements = {
     ...itemDeletes('source'),
+    scopedPipeline: 'DELETE FROM scoped_pipeline_links WHERE item_source=? AND workspace_id=?',
     pipeline: 'DELETE FROM pipeline_links WHERE item_source=? AND workspace_id=?',
     reset: `UPDATE workspace_connector_configs SET last_sync_items=0, last_sync_completed_at=NULL,
       last_sync_started_at=NULL, last_sync_status=NULL, last_sync_error=NULL, last_sync_log=NULL,

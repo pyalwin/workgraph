@@ -35,7 +35,7 @@ export const gmailEnrichWaveComplete = inngest.createFunction(
 
     const pipeline = await step.run('pipeline-graph', async () => {
       const { rebuildPipelineMatchesAndGraph } = await import('@/lib/pipelines/graph-sync');
-      return rebuildPipelineMatchesAndGraph();
+      return rebuildPipelineMatchesAndGraph(event.data.workspace_id);
     });
 
     return { crossref, pipeline };

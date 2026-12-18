@@ -9,7 +9,7 @@
  * the returned matches into pipeline_links and recomputing last_touch.
  */
 
-import { getLibsqlDb } from '../db/libsql';
+import {customStore} from '../db/stores';
 
 export type PipelineTable = 'deals' | 'investors' | 'people';
 export type PipelineMatchReason = 'domain_match' | 'email_match' | 'title_match' | 'manual';
@@ -59,10 +59,6 @@ function emailsToDomains(emails: string[]): string[] {
   return Array.from(set);
 }
 
-function placeholders(n: number): string {
-  return new Array(n).fill('?').join(',');
-}
-
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -107,97 +103,33 @@ function boostMatch(
  * of the candidate domains/emails. Wrapped in try/catch so missing tables
  * (workspace doesn't have the founder preset) are non-fatal.
  */
-async function queryMatches(args: {
-  domains: string[];
-  emails: string[];
-  matchDealsByDomain: boolean;
-  dealsConfidence: number;
-  investorsConfidence: number;
-  candidatesConfidence: number;
-}): Promise<{
-  deals: { id: string; domain: string }[];
-  investors: { id: string; partner_email: string }[];
-  candidates: { id: string; email: string }[];
-}> {
-  const db = getLibsqlDb();
-  const out = {
-    deals: [] as { id: string; domain: string }[],
-    investors: [] as { id: string; partner_email: string }[],
-    candidates: [] as { id: string; email: string }[],
+async function queryMatches(owner: string, domains: string[], emails: string[]) {
+  const rows = await customStore.matches(owner,domains,emails);
+  return {
+    deals: rows.filter(r => r.table_id === 'deals'),
+    investors: rows.filter(r => r.table_id === 'investors'),
+    candidates: rows.filter(r => r.table_id === 'people'),
   };
-
-  if (args.matchDealsByDomain && args.domains.length > 0) {
-    try {
-      const rows = await db
-        .prepare(
-          `SELECT id, domain FROM deals WHERE LOWER(domain) IN (${placeholders(args.domains.length)})`,
-        )
-        .all<{ id: string; domain: string }>(...args.domains);
-      out.deals = rows ?? [];
-    } catch {
-      // table missing — workspace doesn't have founder preset
-    }
-  }
-
-  if (args.emails.length > 0) {
-    try {
-      const rows = await db
-        .prepare(
-          `SELECT id, partner_email FROM investors WHERE LOWER(partner_email) IN (${placeholders(args.emails.length)})`,
-        )
-        .all<{ id: string; partner_email: string }>(...args.emails);
-      out.investors = rows ?? [];
-    } catch {
-      // table missing
-    }
-
-    try {
-      const rows = await db
-        .prepare(
-          `SELECT id, email FROM people WHERE LOWER(email) IN (${placeholders(args.emails.length)})`,
-        )
-        .all<{ id: string; email: string }>(...args.emails);
-      out.candidates = rows ?? [];
-    } catch {
-      // table missing
-    }
-  }
-
-  return out;
 }
 
-async function matchGmail(item: MatchItem, acc: Map<string, PipelineMatch>): Promise<void> {
+async function matchGmail(workspaceId: string, item: MatchItem, acc: Map<string, PipelineMatch>): Promise<void> {
   const participants = extractEmails(item.metadata.participants);
   if (participants.length === 0) return;
 
   const domains = emailsToDomains(participants);
-  const { deals, investors, candidates } = await queryMatches({
-    domains,
-    emails: participants,
-    matchDealsByDomain: true,
-    dealsConfidence: 0.8,
-    investorsConfidence: 0.9,
-    candidatesConfidence: 0.9,
-  });
+  const { deals, investors, candidates } = await queryMatches(workspaceId, domains, participants);
 
   for (const d of deals) addMatch(acc, 'deals', d.id, 'domain_match', 0.8);
   for (const i of investors) addMatch(acc, 'investors', i.id, 'email_match', 0.9);
   for (const c of candidates) addMatch(acc, 'people', c.id, 'email_match', 0.9);
 }
 
-async function matchGcal(item: MatchItem, acc: Map<string, PipelineMatch>): Promise<void> {
+async function matchGcal(workspaceId: string, item: MatchItem, acc: Map<string, PipelineMatch>): Promise<void> {
   const attendees = extractEmails(item.metadata.attendees);
   if (attendees.length === 0) return;
 
   const domains = emailsToDomains(attendees);
-  const { deals, investors, candidates } = await queryMatches({
-    domains,
-    emails: attendees,
-    matchDealsByDomain: true,
-    dealsConfidence: 0.7,
-    investorsConfidence: 0.85,
-    candidatesConfidence: 0.85,
-  });
+  const { deals, investors, candidates } = await queryMatches(workspaceId, domains, attendees);
 
   const dealRe = /intro|demo|sync|kickoff/i;
   const candRe = /interview|onsite|screen/i;
@@ -222,19 +154,12 @@ async function matchGcal(item: MatchItem, acc: Map<string, PipelineMatch>): Prom
   }
 }
 
-async function matchGdrive(item: MatchItem, acc: Map<string, PipelineMatch>): Promise<void> {
+async function matchGdrive(workspaceId: string, item: MatchItem, acc: Map<string, PipelineMatch>): Promise<void> {
   const owners = extractEmails(item.metadata.owners);
   const domains = emailsToDomains(owners);
 
   if (owners.length > 0 || domains.length > 0) {
-    const { deals, investors, candidates } = await queryMatches({
-      domains,
-      emails: owners,
-      matchDealsByDomain: true,
-      dealsConfidence: 0.6,
-      investorsConfidence: 0.6,
-      candidatesConfidence: 0.6,
-    });
+    const { deals, investors, candidates } = await queryMatches(workspaceId, domains, owners);
     for (const d of deals) addMatch(acc, 'deals', d.id, 'domain_match', 0.6);
     for (const i of investors) addMatch(acc, 'investors', i.id, 'email_match', 0.6);
     for (const c of candidates) addMatch(acc, 'people', c.id, 'email_match', 0.6);
@@ -245,10 +170,7 @@ async function matchGdrive(item: MatchItem, acc: Map<string, PipelineMatch>): Pr
   // a sane limit to keep the query bounded; founders won't have thousands.
   if (item.title) {
     try {
-      const db = getLibsqlDb();
-      const rows = await db
-        .prepare(`SELECT id, name FROM deals WHERE name IS NOT NULL AND length(name) > 1`)
-        .all<{ id: string; name: string }>();
+      const rows = await customStore.dealNames(workspaceId);
       for (const r of rows ?? []) {
         const re = new RegExp(`\\b${escapeRegex(r.name)}\\b`, 'i');
         if (re.test(item.title)) {
@@ -264,9 +186,6 @@ async function matchGdrive(item: MatchItem, acc: Map<string, PipelineMatch>): Pr
 /**
  * Match a freshly-ingested item to pipeline rows.
  *
- * @param workspaceId  reserved for future per-workspace scoping (the custom
- *                     tables are currently un-namespaced; spec section 4.1
- *                     stores workspace_id on pipeline_links instead).
  * @param item         the source-mapped work item to match against pipelines.
  *
  * Returns an empty array for any source that isn't gmail/gcal/gdrive.
@@ -276,18 +195,17 @@ export async function matchItemToPipelineRows(
   workspaceId: string,
   item: MatchItem,
 ): Promise<PipelineMatch[]> {
-  void workspaceId; // currently un-namespaced custom tables; param reserved
   const acc = new Map<string, PipelineMatch>();
 
   switch (item.source) {
     case 'gmail':
-      await matchGmail(item, acc);
+      await matchGmail(workspaceId, item, acc);
       break;
     case 'gcal':
-      await matchGcal(item, acc);
+      await matchGcal(workspaceId, item, acc);
       break;
     case 'gdrive':
-      await matchGdrive(item, acc);
+      await matchGdrive(workspaceId, item, acc);
       break;
     default:
       return [];

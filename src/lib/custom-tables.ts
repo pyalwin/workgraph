@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
-import { getLibsqlDb } from './db/libsql';
-import { listWorkspaceConfigs } from './workspace-config';
+import {customStore} from './db/stores';
+import type {CustomRow} from './db/custom-store';
+import { getUserWorkspaceId } from './active-workspace';
+import { getWorkspaceConfig } from './workspace-config';
 import type {
   CustomTableConfig,
   CustomTableColumn,
-  CustomTableColumnType,
-  WorkspaceConfig,
 } from './workspace-config';
 
 const IDENT = /^[a-z][a-z0-9_]*$/;
@@ -14,92 +14,29 @@ function assertIdent(value: string, kind: string) {
   if (!IDENT.test(value)) throw new Error(`Invalid ${kind}: ${value}`);
 }
 
-function sqlType(type: CustomTableColumnType): string {
-  switch (type) {
-    case 'integer':
-    case 'boolean':
-      return 'INTEGER';
-    case 'real':
-      return 'REAL';
-    case 'datetime':
-    case 'json':
-    case 'text':
-    default:
-      return 'TEXT';
-  }
-}
-
-function columnSql(column: CustomTableColumn): string {
-  assertIdent(column.name, 'column name');
-  const parts = [`"${column.name}"`, sqlType(column.type)];
-  if (column.primaryKey) parts.push('PRIMARY KEY');
-  if (column.required || column.primaryKey) parts.push('NOT NULL');
-  if (column.name === 'created_at' && column.type === 'datetime') {
-    parts.push("DEFAULT (datetime('now'))");
-  }
-  return parts.join(' ');
-}
-
-export async function ensureCustomTable(table: CustomTableConfig): Promise<void> {
+export function validateCustomTable(table: CustomTableConfig) {
   assertIdent(table.id, 'table id');
-  if (!table.columns.length) throw new Error(`Custom table ${table.id} has no columns`);
-
-  const primaryKeys = table.columns.filter((column) => column.primaryKey);
-  if (primaryKeys.length > 1) throw new Error(`Custom table ${table.id} has multiple primary keys`);
-
-  const db = getLibsqlDb();
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS "${table.id}" (
-      ${table.columns.map(columnSql).join(',\n      ')}
-    );
-  `);
-
+  const names = new Set<string>();
   for (const column of table.columns) {
-    if (!column.indexed) continue;
-    assertIdent(column.name, 'indexed column');
-    await db.exec(
-      `CREATE INDEX IF NOT EXISTS "idx_${table.id}_${column.name}" ON "${table.id}"("${column.name}")`,
-    );
+    assertIdent(column.name, 'column name');
+    if (names.has(column.name)) throw new Error('Duplicate column');
+    names.add(column.name);
   }
+  if (table.columns.filter(c => c.primaryKey).length !== 1) throw new Error('Exactly one primary key is required');
 }
 
-export async function ensureCustomTables(tables: CustomTableConfig[]): Promise<void> {
-  for (const table of tables) await ensureCustomTable(table);
-}
+export type {CustomRow} from './db/custom-store';
+type ScopedTable = CustomTableConfig & { workspaceId: string };
 
-export type CustomRow = Record<string, string | number | boolean | null>;
-
-/**
- * Find the (enabled-first) workspace whose customTables config defines this
- * table id. Returns the workspace config + the matching table config. If no
- * enabled workspace claims the table, falls back to scanning disabled
- * workspaces. Returns null if nothing is found.
- *
- * Used by API routes that operate on a custom table without an explicit
- * workspace_id in the path — the founder preset is currently the only owner
- * of `deals`/`investors`/`candidates`.
- */
-export async function resolveWorkspaceForTable(
-  tableId: string,
-): Promise<{ workspace: WorkspaceConfig; table: CustomTableConfig } | null> {
+export async function resolveWorkspaceForTable(tableId: string) {
   if (!IDENT.test(tableId)) return null;
-  const workspaces = await listWorkspaceConfigs();
-  const sorted = [...workspaces].sort((a, b) => {
-    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-    return a.id.localeCompare(b.id);
-  });
-  for (const workspace of sorted) {
-    const table = (workspace.customTables ?? []).find((t) => t.id === tableId);
-    if (table) {
-      // Lazy-materialize the SQLite table on first access. Idempotent
-      // (CREATE TABLE IF NOT EXISTS) — covers workspaces created before
-      // the founder preset's customTables were declared, and any future
-      // preset that adds tables to an already-installed workspace.
-      await ensureCustomTable(table);
-      return { workspace, table };
-    }
-  }
-  return null;
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return null;
+  const workspace = await getWorkspaceConfig(workspaceId);
+  const table = workspace.customTables.find(t => t.id === tableId);
+  if (!table) return null;
+  validateCustomTable(table);
+  return { workspace: { ...workspace, id: workspaceId }, table: { ...table, workspaceId } };
 }
 
 function coerceValue(column: CustomTableColumn, value: unknown): unknown {
@@ -130,120 +67,45 @@ function pkColumn(table: CustomTableConfig): CustomTableColumn {
   return pk;
 }
 
-function quotedColumns(table: CustomTableConfig): string {
-  return table.columns.map((c) => `"${c.name}"`).join(', ');
+export async function listCustomRows(table: ScopedTable): Promise<CustomRow[]> {
+  const order = ['last_touch','created_at'].find(name => table.columns.some(c => c.name === name))
+    ?? pkColumn(table).name;
+  assertIdent(order, 'sort column');
+  return customStore.list(table.workspaceId,table.id,order);
 }
 
-export async function listCustomRows(table: CustomTableConfig): Promise<CustomRow[]> {
-  assertIdent(table.id, 'table id');
-  const db = getLibsqlDb();
-  const orderCol = table.columns.find((c) => c.name === 'last_touch')
-    ? 'last_touch'
-    : table.columns.find((c) => c.name === 'created_at')
-      ? 'created_at'
-      : pkColumn(table).name;
-  const sql = `SELECT ${quotedColumns(table)} FROM "${table.id}" ORDER BY "${orderCol}" DESC NULLS LAST`;
-  const rows = await db.prepare(sql).all<CustomRow>();
-  return rows;
+export async function getCustomRow(table: ScopedTable, id: string) {
+  return customStore.get(table.workspaceId,table.id,id);
 }
 
-export async function getCustomRow(
-  table: CustomTableConfig,
-  id: string,
-): Promise<CustomRow | undefined> {
-  assertIdent(table.id, 'table id');
-  const pk = pkColumn(table);
-  const db = getLibsqlDb();
-  const sql = `SELECT ${quotedColumns(table)} FROM "${table.id}" WHERE "${pk.name}" = ? LIMIT 1`;
-  return db.prepare(sql).get<CustomRow>(id);
+function columnValue(column: CustomTableColumn, value: unknown) {
+  const result = coerceValue(column, value);
+  if (result === null && column.required) throw new Error(`Column ${column.name} is required`);
+  if (typeof result === 'number' && !Number.isFinite(result)) throw new Error('Invalid number');
+  return result as string | number | null;
 }
 
-export async function insertCustomRow(
-  table: CustomTableConfig,
-  values: Record<string, unknown>,
-): Promise<CustomRow> {
-  assertIdent(table.id, 'table id');
-  const pk = pkColumn(table);
-  const now = new Date().toISOString();
-
-  const colsToWrite: CustomTableColumn[] = [];
-  const params: unknown[] = [];
-  for (const column of table.columns) {
-    if (column.name === pk.name) {
-      const incoming = values[column.name];
-      const id = typeof incoming === 'string' && incoming.trim() ? incoming.trim() : randomUUID();
-      colsToWrite.push(column);
-      params.push(id);
-      continue;
-    }
-    if (column.name === 'created_at' && !(column.name in values)) {
-      colsToWrite.push(column);
-      params.push(now);
-      continue;
-    }
-    if (!(column.name in values)) continue;
-    const coerced = coerceValue(column, values[column.name]);
-    if (coerced === null && column.required) {
-      throw new Error(`Column ${column.name} is required`);
-    }
-    colsToWrite.push(column);
-    params.push(coerced as string | number | null);
+export async function insertCustomRow(table: ScopedTable, values: Record<string, unknown>): Promise<CustomRow> {
+  validateCustomTable(table);
+  const incoming = values[pkColumn(table).name];
+  const id = typeof incoming === 'string' && incoming.trim() ? incoming.trim() : randomUUID();
+  const row: CustomRow = {};
+  for (const c of table.columns) {
+    row[c.name] = c.primaryKey ? id : c.name === 'created_at' && !Object.hasOwn(values,c.name)
+      ? new Date().toISOString() : columnValue(c, Object.hasOwn(values,c.name) ? values[c.name] : null);
   }
-
-  // Guarantee required non-pk columns are checked
-  for (const column of table.columns) {
-    if (column.required && !column.primaryKey && !colsToWrite.includes(column)) {
-      throw new Error(`Column ${column.name} is required`);
-    }
-  }
-
-  const cols = colsToWrite.map((c) => `"${c.name}"`).join(', ');
-  const placeholders = colsToWrite.map(() => '?').join(', ');
-  const sql = `INSERT INTO "${table.id}" (${cols}) VALUES (${placeholders})`;
-  const db = getLibsqlDb();
-  await db.prepare(sql).run(...(params as (string | number | null)[]));
-
-  const idIdx = colsToWrite.findIndex((c) => c.primaryKey);
-  const insertedId = String(params[idIdx]);
-  const row = await getCustomRow(table, insertedId);
-  if (!row) throw new Error('Inserted row not found');
+  await customStore.insert(table.workspaceId,table.id,id,row);
   return row;
 }
 
-export async function updateCustomRow(
-  table: CustomTableConfig,
-  id: string,
-  values: Record<string, unknown>,
-): Promise<CustomRow | undefined> {
-  assertIdent(table.id, 'table id');
-  const pk = pkColumn(table);
-
-  const sets: string[] = [];
-  const params: (string | number | null)[] = [];
-  for (const column of table.columns) {
-    if (column.primaryKey) continue;
-    if (!(column.name in values)) continue;
-    const coerced = coerceValue(column, values[column.name]);
-    if (coerced === null && column.required) {
-      throw new Error(`Column ${column.name} is required`);
-    }
-    sets.push(`"${column.name}" = ?`);
-    params.push(coerced as string | number | null);
-  }
-  if (sets.length === 0) return getCustomRow(table, id);
-
-  const sql = `UPDATE "${table.id}" SET ${sets.join(', ')} WHERE "${pk.name}" = ?`;
-  const db = getLibsqlDb();
-  await db.prepare(sql).run(...params, id);
-  return getCustomRow(table, id);
+export async function updateCustomRow(table: ScopedTable, id: string, values: Record<string, unknown>): Promise<CustomRow | undefined> {
+  validateCustomTable(table);
+  const changes = table.columns.filter(c => !c.primaryKey && Object.hasOwn(values,c.name));
+  if (!changes.length) return getCustomRow(table,id);
+  const patch = Object.fromEntries(changes.map(c => [c.name,columnValue(c,values[c.name])]));
+  return customStore.patch(table.workspaceId,table.id,id,patch);
 }
 
-export async function deleteCustomRow(table: CustomTableConfig, id: string): Promise<boolean> {
-  assertIdent(table.id, 'table id');
-  const pk = pkColumn(table);
-  const db = getLibsqlDb();
-  const result = await db
-    .prepare(`DELETE FROM "${table.id}" WHERE "${pk.name}" = ?`)
-    .run(id);
-  return result.changes > 0;
+export async function deleteCustomRow(table: ScopedTable, id: string): Promise<boolean> {
+  return customStore.remove(table.workspaceId,table.id,id);
 }

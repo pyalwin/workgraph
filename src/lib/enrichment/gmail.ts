@@ -311,15 +311,15 @@ function readParticipants(metadataJson: string | null): string[] {
   }
 }
 
-async function loadGmailItem(itemId: string): Promise<GmailItemRow | null> {
+async function loadGmailItem(workspaceId: string, itemId: string): Promise<GmailItemRow | null> {
   const db = getLibsqlDb();
   return (
     (await db
       .prepare(
         `SELECT id, source_id, title, body, author, metadata
-         FROM work_items WHERE id = ? AND source = 'gmail'`,
+         FROM work_items WHERE workspace_id=? AND id = ? AND source = 'gmail'`,
       )
-      .get<GmailItemRow>(itemId)) ?? null
+      .get<GmailItemRow>(workspaceId,itemId)) ?? null
   );
 }
 
@@ -332,7 +332,7 @@ export async function enrichGmailItem(
   itemId: string,
   opts: { skipLlm?: boolean } = {},
 ): Promise<void> {
-  const item = await loadGmailItem(itemId);
+  const item = await loadGmailItem(workspaceId,itemId);
   if (!item) return;
   const db = getLibsqlDb();
   const participants = readParticipants(item.metadata);
@@ -453,9 +453,9 @@ export async function enrichNewlyIngestedGmail(
   const rows = await db
     .prepare(
       `SELECT id FROM work_items
-       WHERE source = 'gmail' AND source_id IN (${placeholders})`,
+       WHERE workspace_id=? AND source = 'gmail' AND source_id IN (${placeholders})`,
     )
-    .all<{ id: string }>(...gmailRefs.map((r) => r.source_id));
+    .all<{ id: string }>(workspaceId,...gmailRefs.map((r) => r.source_id));
 
   const concurrency = 3;
   const queue = rows.map((r) => r.id);
@@ -489,11 +489,11 @@ export async function enrichAllGmailItems(
   const rows = await db
     .prepare(
       `SELECT id FROM work_items
-       WHERE source = 'gmail' ${where}
+       WHERE workspace_id=? AND source = 'gmail' ${where}
        ORDER BY created_at DESC
        LIMIT ?`,
     )
-    .all<{ id: string }>(limit);
+    .all<{ id: string }>(workspaceId,limit);
 
   let enriched = 0;
   let skipped = 0;

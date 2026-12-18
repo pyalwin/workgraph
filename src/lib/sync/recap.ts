@@ -1,3 +1,4 @@
+import {ensureSchemaAsync} from '../db/init-schema-async';
 import { runPrompt } from '@/lib/ai/runner';
 import { getLibsqlDb } from '../db/libsql';
 import { buildProjectItemFilter } from '../project-connectors';
@@ -116,18 +117,7 @@ function computeSimpleRecap(project: ProjectStats): string {
 export async function generateAllRecaps(): Promise<{ generated: number }> {
   const db = getLibsqlDb();
 
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS project_summaries (
-      project_key TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      recap TEXT,
-      item_count INTEGER DEFAULT 0,
-      done_count INTEGER DEFAULT 0,
-      active_count INTEGER DEFAULT 0,
-      blocker_count INTEGER DEFAULT 0,
-      updated_at TEXT DEFAULT (datetime('now'))
-    )
-  `);
+  await ensureSchemaAsync();
 
   const projects = await getProjectStats();
   let generated = 0;

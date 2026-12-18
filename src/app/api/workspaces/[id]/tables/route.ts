@@ -1,7 +1,7 @@
 import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
-import { ensureCustomTable } from '@/lib/custom-tables';
+import { validateCustomTable } from '@/lib/custom-tables';
 import {
   addCustomTableToWorkspace,
   type CustomTableColumn,
@@ -55,7 +55,7 @@ export async function POST(
       columns: body.columns.map(normalizeColumn),
     };
 
-    await ensureCustomTable(table);
+    validateCustomTable(table);
     const workspace = await addCustomTableToWorkspace(workspaceId, table);
     return NextResponse.json({ ok: true, table, workspace });
   } catch (error: any) {

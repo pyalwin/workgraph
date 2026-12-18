@@ -718,7 +718,7 @@ export async function addCustomTableToWorkspace(
   if (existing.some((t) => t.id === table.id)) {
     throw new Error(`Table already exists in workspace config: ${table.id}`);
   }
-  const updated: WorkspaceConfig = { ...config, customTables: [...existing, table] };
+  const updated: WorkspaceConfig = { ...config, id: workspaceId, customTables: [...existing, table] };
   await saveWorkspaceConfig(updated);
   return updated;
 }

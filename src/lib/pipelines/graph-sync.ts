@@ -1,8 +1,8 @@
 /**
- * Materialize pipeline_links as graph edges.
+ * Materialize scoped_pipeline_links as graph edges.
  *
  * The graph viz at /api/graph reads from `links` (between work_items), not
- * `pipeline_links` (between work_items and custom-table rows). To make a
+ * `scoped_pipeline_links` (between work_items and custom-table rows). To make a
  * deal/investor/candidate show up as a hub in the graph, we mirror each
  * pipeline row as a synthetic work_items row (source='pipeline',
  * source_id='<table>:<rowId>') and write one `links` row per pipeline_link.
@@ -10,7 +10,7 @@
  * Reconciliation runs in two places:
  *   - After a pipeline row is created/updated/deleted via the /api/tables
  *     routes — keeps the synthetic work_item in sync with row state.
- *   - After pipeline_links INSERTs (auto-match in persist.ts and manual
+ *   - After scoped_pipeline_links INSERTs (auto-match in persist.ts and manual
  *     pin/unpin in the links route) — keeps the `links` edges in sync.
  *
  * A one-time backfill (syncAllPipelineRows) seeds graph state for workspaces
@@ -18,7 +18,7 @@
  */
 import { randomUUID } from 'crypto';
 import { getLibsqlDb } from '../db/libsql';
-import { listWorkspaceConfigs } from '../workspace-config';
+import {customStore} from '../db/stores';
 import { persistPipelineLinksForItems } from './persist';
 
 export type PipelineTable = 'deals' | 'investors' | 'people';
@@ -40,24 +40,11 @@ function itemTypeFor(table: PipelineTable): string {
   return 'person'; // people table — broader than candidates; covers team/advisor/etc.
 }
 
-async function loadRow(
-  table: PipelineTable,
-  rowId: string,
-): Promise<Record<string, unknown> | null> {
-  const db = getLibsqlDb();
-  try {
-    return (await db
-      .prepare(`SELECT * FROM "${table}" WHERE id = ?`)
-      .get<Record<string, unknown>>(rowId)) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Upsert the synthetic work_items row for a pipeline row. Returns its id.
  */
 async function upsertSyntheticItem(
+  workspaceId: string,
   table: PipelineTable,
   rowId: string,
   row: Record<string, unknown>,
@@ -79,8 +66,8 @@ async function upsertSyntheticItem(
   const metadata = JSON.stringify(meta);
 
   const existing = await db
-    .prepare(`SELECT id FROM work_items WHERE source = 'pipeline' AND source_id = ?`)
-    .get<{ id: string }>(sourceId);
+    .prepare(`SELECT id FROM work_items WHERE workspace_id=? AND source = 'pipeline' AND source_id = ?`)
+    .get<{ id: string }>(workspaceId,sourceId);
 
   if (existing) {
     await db
@@ -97,10 +84,10 @@ async function upsertSyntheticItem(
   await db
     .prepare(
       `INSERT INTO work_items
-        (id, source, source_id, item_type, title, body, status, url, metadata, created_at, updated_at)
-       VALUES (?, 'pipeline', ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+        (id, workspace_id, source, source_id, item_type, title, body, status, url, metadata, created_at, updated_at)
+       VALUES (?, ?, 'pipeline', ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
     )
-    .run(id, sourceId, itemType, title, body, stage, url, metadata);
+    .run(id, workspaceId, sourceId, itemType, title, body, stage, url, metadata);
   return id;
 }
 
@@ -110,22 +97,23 @@ async function upsertSyntheticItem(
  * and no stale ones.
  */
 async function reconcileLinkEdges(
+  workspaceId: string,
   table: PipelineTable,
   rowId: string,
   syntheticId: string,
 ): Promise<void> {
   const db = getLibsqlDb();
 
-  // Desired set: work_item ids from pipeline_links join work_items.
+  // Desired set: work_item ids from scoped_pipeline_links join work_items.
   const desired = await db
     .prepare(
       `SELECT wi.id AS item_id, pl.confidence AS confidence
-       FROM pipeline_links pl
+       FROM scoped_pipeline_links pl
        JOIN work_items wi
-         ON wi.source = pl.item_source AND wi.source_id = pl.item_source_id
-       WHERE pl.pipeline_table = ? AND pl.pipeline_row_id = ?`,
+         ON wi.workspace_id=pl.workspace_id AND wi.source = pl.item_source AND wi.source_id = pl.item_source_id
+       WHERE pl.workspace_id=? AND pl.pipeline_table = ? AND pl.pipeline_row_id = ?`,
     )
-    .all<{ item_id: string; confidence: number }>(table, rowId);
+    .all<{ item_id: string; confidence: number }>(workspaceId,table, rowId);
 
   const desiredIds = new Set(desired.map((d) => d.item_id));
 
@@ -159,7 +147,7 @@ async function reconcileLinkEdges(
 
 /**
  * Upsert the synthetic work_item AND reconcile its incoming pipeline_match
- * edges. Call after any change to a pipeline row OR its pipeline_links.
+ * edges. Call after any change to a pipeline row OR its scoped_pipeline_links.
  * Idempotent and cheap (only the rows for this single pipeline row).
  *
  * Errors are swallowed — graph materialization is best-effort and must
@@ -168,23 +156,23 @@ async function reconcileLinkEdges(
 export async function syncPipelineRowToGraph(
   table: PipelineTable,
   rowId: string,
-  opts: { workspaceId?: string; backfillMatches?: boolean } = {},
+  opts: { workspaceId: string; backfillMatches?: boolean },
 ): Promise<void> {
   try {
-    const row = await loadRow(table, rowId);
+    const row = await customStore.get(opts.workspaceId,table,rowId);
     if (!row) {
       // Row was deleted between the caller's action and our sync — clean up
       // any stale synthetic.
-      await removePipelineRowFromGraph(table, rowId);
+      await removePipelineRowFromGraph(opts.workspaceId,table, rowId);
       return;
     }
-    const syntheticId = await upsertSyntheticItem(table, rowId, row);
+    const syntheticId = await upsertSyntheticItem(opts.workspaceId,table, rowId, row);
 
     // Backfill: if the caller set backfillMatches (default true on
     // create/update from the table API), scan existing gmail/gcal/gdrive
     // work_items whose participants/attendees/owners reference this row's
     // match key (domain for deals, partner_email for investors, email for
-    // candidates). New matches become pipeline_links rows so the edge
+    // candidates). New matches become scoped_pipeline_links rows so the edge
     // reconciliation below picks them up.
     const shouldBackfill = opts.backfillMatches !== false;
     if (shouldBackfill && opts.workspaceId) {
@@ -195,7 +183,7 @@ export async function syncPipelineRowToGraph(
       }
     }
 
-    await reconcileLinkEdges(table, rowId, syntheticId);
+    await reconcileLinkEdges(opts.workspaceId,table, rowId, syntheticId);
   } catch {
     // best-effort
   }
@@ -204,7 +192,7 @@ export async function syncPipelineRowToGraph(
 /**
  * For a single pipeline row, scan existing gmail/gcal/gdrive work_items
  * whose participants/attendees/owners reference its match key and insert
- * any new pipeline_links. Cheap because the LIKE filter on metadata pre-
+ * any new scoped_pipeline_links. Cheap because the LIKE filter on metadata pre-
  * filters candidates before the per-item matcher runs.
  */
 async function backfillMatchesForRow(
@@ -230,7 +218,7 @@ async function backfillMatchesForRow(
   if (keys.length === 0) return;
 
   const db = getLibsqlDb();
-  const seen = new Set<string>();
+  const seen = new Map<string,{id:string;source:string;source_id:string;title:string;metadata:string|null}>();
   for (const key of keys) {
     // LIKE on metadata cheaply narrows candidates by substring. Per-item
     // matching still runs (above) for actual confirmation.
@@ -238,7 +226,7 @@ async function backfillMatchesForRow(
       .prepare(
         `SELECT id, source, source_id, title, metadata
          FROM work_items
-         WHERE source IN ('gmail', 'gcal', 'gdrive')
+         WHERE workspace_id=? AND source IN ('gmail', 'gcal', 'gdrive')
            AND (LOWER(metadata) LIKE '%' || ? || '%' OR LOWER(title) LIKE '%' || ? || '%')`,
       )
       .all<{
@@ -247,10 +235,10 @@ async function backfillMatchesForRow(
         source_id: string;
         title: string;
         metadata: string | null;
-      }>(key, key);
+      }>(workspaceId,key, key);
     for (const c of candidates) {
       if (seen.has(c.id)) continue;
-      seen.add(c.id);
+      seen.set(c.id,c);
     }
   }
 
@@ -260,22 +248,11 @@ async function backfillMatchesForRow(
   // load (graph-sync ← persist ← graph-sync was the prior pattern).
   const { matchItemToPipelineRows } = await import('./matching');
   const { randomUUID } = await import('crypto');
-  const insertSql = `INSERT OR IGNORE INTO pipeline_links
+  const insertSql = `INSERT OR IGNORE INTO scoped_pipeline_links
     (id, workspace_id, pipeline_table, pipeline_row_id, item_source, item_source_id, match_reason, confidence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 
-  // Fetch the full work_item rows we still need (we have ids in `seen`, but
-  // we also need title + metadata for the matcher).
-  const placeholders = Array.from(seen).map(() => '?').join(',');
-  const rows = await db
-    .prepare(
-      `SELECT id, source, source_id, title, metadata FROM work_items
-       WHERE id IN (${placeholders})`,
-    )
-    .all<{ id: string; source: string; source_id: string; title: string; metadata: string | null }>(
-      ...Array.from(seen),
-    );
-
+  const rows = Array.from(seen.values());
   let inserted = 0;
   for (const wi of rows) {
     let meta: Record<string, unknown> = {};
@@ -325,6 +302,7 @@ async function backfillMatchesForRow(
  * Call when the pipeline row itself is deleted.
  */
 export async function removePipelineRowFromGraph(
+  workspaceId: string,
   table: PipelineTable,
   rowId: string,
 ): Promise<void> {
@@ -332,8 +310,8 @@ export async function removePipelineRowFromGraph(
     const db = getLibsqlDb();
     const sourceId = syntheticSourceId(table, rowId);
     const existing = await db
-      .prepare(`SELECT id FROM work_items WHERE source = 'pipeline' AND source_id = ?`)
-      .get<{ id: string }>(sourceId);
+      .prepare(`SELECT id FROM work_items WHERE workspace_id=? AND source = 'pipeline' AND source_id = ?`)
+      .get<{ id: string }>(workspaceId,sourceId);
     if (!existing) return;
     await db
       .prepare(`DELETE FROM links WHERE source_item_id = ? OR target_item_id = ?`)
@@ -349,10 +327,11 @@ export async function removePipelineRowFromGraph(
  * like the touched-set in persist.ts.
  */
 export async function syncManyPipelineRows(
+  workspaceId: string,
   pairs: Iterable<{ table: PipelineTable; rowId: string }>,
 ): Promise<void> {
   for (const { table, rowId } of pairs) {
-    await syncPipelineRowToGraph(table, rowId);
+    await syncPipelineRowToGraph(table, rowId, {workspaceId,backfillMatches:false});
   }
 }
 
@@ -360,7 +339,7 @@ export async function syncManyPipelineRows(
  * Backfill: walk every row in deals/investors/candidates and sync each.
  * Idempotent — safe to run repeatedly.
  */
-export async function syncAllPipelineRows(): Promise<{
+export async function syncAllPipelineRows(workspaceId: string): Promise<{
   scanned: number;
   synced: number;
 }> {
@@ -368,15 +347,10 @@ export async function syncAllPipelineRows(): Promise<{
   let scanned = 0;
   let synced = 0;
   for (const table of PIPELINE_TABLES) {
-    let rows: Array<{ id: string }> = [];
-    try {
-      rows = await db.prepare(`SELECT id FROM "${table}"`).all<{ id: string }>();
-    } catch {
-      continue; // table doesn't exist in this workspace
-    }
+    const rows = await customStore.ids(workspaceId,table);
     scanned += rows.length;
     for (const r of rows) {
-      await syncPipelineRowToGraph(table, r.id);
+      await syncPipelineRowToGraph(table, r.id, {workspaceId,backfillMatches:false});
       synced += 1;
     }
   }
@@ -394,7 +368,7 @@ export async function syncAllPipelineRows(): Promise<{
  *
  * Returns counts useful for UI feedback. Idempotent.
  */
-export async function rebuildPipelineMatchesAndGraph(): Promise<{
+export async function rebuildPipelineMatchesAndGraph(workspaceId: string): Promise<{
   itemsMatched: number;
   scanned: number;
   synced: number;
@@ -413,9 +387,9 @@ export async function rebuildPipelineMatchesAndGraph(): Promise<{
       .prepare(
         `SELECT source, source_id, title, metadata
          FROM work_items
-         WHERE source IN ('gmail', 'gcal', 'gdrive')`,
+         WHERE workspace_id=? AND source IN ('gmail', 'gcal', 'gdrive')`,
       )
-      .all<{ source: string; source_id: string; title: string; metadata: string | null }>();
+      .all<{ source: string; source_id: string; title: string; metadata: string | null }>(workspaceId);
   } catch {
     items = [];
   }
@@ -432,23 +406,7 @@ export async function rebuildPipelineMatchesAndGraph(): Promise<{
     return { source: i.source, source_id: i.source_id, title: i.title, metadata };
   });
 
-  // 2. Re-run matching per workspace that owns the founder pipeline tables.
-  if (parsed.length > 0) {
-    const workspaces = await listWorkspaceConfigs();
-    for (const ws of workspaces) {
-      const hasPipelineTables = (ws.customTables ?? []).some((t) =>
-        PIPELINE_TABLES.includes(t.id as PipelineTable),
-      );
-      if (!hasPipelineTables) continue;
-      try {
-        await persistPipelineLinksForItems(ws.id, parsed);
-      } catch {
-        // best-effort
-      }
-    }
-  }
-
-  // 3. Materialize synthetic items + edges from the (now-fresh) pipeline_links.
-  const graph = await syncAllPipelineRows();
+  if (parsed.length) await persistPipelineLinksForItems(workspaceId, parsed, true);
+  const graph = await syncAllPipelineRows(workspaceId);
   return { itemsMatched: parsed.length, ...graph };
 }

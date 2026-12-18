@@ -1,6 +1,6 @@
 # Database capacity at 100,000 users and one billion events
 
-**Assessment** — Capacity at 100,000 users and one billion events is unverified. Keep libSQL for the pilot and separate historical event storage from the operational database before committing to that scale. The architecture below is a proposal.
+**Confirmed target** — 100,000 users and one billion retained events in total. That is 10,000 events per user on average. Retention is a stock. Peak ingest rate, retention period and concurrent readers still need independent measurement. Capacity is unverified.
 
 ## What Workgraph uses today
 
@@ -13,11 +13,17 @@ A Google notification queues work in Inngest. Workgraph coalesces changes and up
 | Assumption | Average | Planning implication |
 | --- | --- | --- |
 | 1 billion retained events across 100,000 users | 10,000 events per user | At 1 KB per retained event, payloads alone consume 1 TB in decimal units. Indexes, copies and backups add overhead. |
-| 1 billion incoming events per 30 days | 386 per second | A hypothetical tenfold burst is 3,858 per second. At 100,000 users the mean is 333 events per user per day. |
-| 1 billion incoming events per day | 11,574 per second | A hypothetical tenfold burst is 115,741 per second. Test a dedicated ingestion path before choosing this target. |
 | One 1,024-dimensional float32 vector per event | 4,096 bytes per vector | 4.096 TB for a billion raw vectors alone. Embed only searchable changes. Multiple chunks per event would multiply this cost. |
 
-These are arithmetic scenarios. Peak rates, user concurrency, retention and event sizes are unknown. A billion lifetime deliveries and a billion retained events require different systems.
+Payload-only range at one billion events is 250 GB at 250 bytes each, 1 TB at 1 KB and 4 TB at 4 KB. Measure compressed bytes, indexes, replicas, backup retention and deletion overhead separately. Avoid multiplying per-user averages by an assumed peak rate.
+
+## Storage portability
+
+The custom row and pipeline matching interface lives in src/lib/db/custom-store.ts. The composition point in src/lib/db/stores.ts selects libSQL. An eventual PostgreSQL adapter can use JSONB, a generated or expression match key, bound arrays and ON CONFLICT. Keep owner checks, atomic field patches, null handling, stable sorting, uniqueness and link deletion identical. Run the same tenant fixtures against both adapters. Pipeline edge SQL, dashboard batches, vector operations and the wider application still depend on libSQL.
+
+For migration, start with a restored copy and an explicit mapping of IDs and timestamps. Backfill in bounded owner ranges. Replay committed changes after the copy watermark using stable event IDs. Compare per-owner counts, checksums, query results and deletion outcomes. Switch a small cohort after parity checks. Preserve a rollback log and reconcile all writes before reversing the switch. Avoid independent dual writes without a durable outbox.
+
+For retained history, benchmark an append-only store partitioned by time with tenant buckets, compressed segments and a manifest for tenant/time retrieval. Keep current views in the operational database. Test replay of one tenant without scanning others, selective erasure including derived data, and recovery after interrupted compaction. Run a staged load at 10 million, 100 million and one billion records. Include skewed owners and measure query tails, restore time, deletion lag and monthly cost at each step. This is a proposed design.
 
 ## Proposed event-driven design
 

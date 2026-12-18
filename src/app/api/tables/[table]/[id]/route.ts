@@ -35,7 +35,7 @@ interface LinkedItemRow {
   created_at: string;
 }
 
-async function loadLinkedItems(tableId: string, rowId: string): Promise<LinkedItemRow[]> {
+async function loadLinkedItems(workspaceId: string, tableId: string, rowId: string): Promise<LinkedItemRow[]> {
   const db = getLibsqlDb();
   const sql = `
     SELECT
@@ -45,15 +45,15 @@ async function loadLinkedItems(tableId: string, rowId: string): Promise<LinkedIt
       pl.created_at AS link_created_at,
       wi.id, wi.source, wi.source_id, wi.item_type, wi.title, wi.body,
       wi.summary, wi.author, wi.status, wi.url, wi.created_at
-    FROM pipeline_links pl
+    FROM scoped_pipeline_links pl
     JOIN work_items wi
-      ON wi.source = pl.item_source AND wi.source_id = pl.item_source_id
-    WHERE pl.pipeline_table = ? AND pl.pipeline_row_id = ?
+      ON wi.workspace_id=pl.workspace_id AND wi.source = pl.item_source AND wi.source_id = pl.item_source_id
+    WHERE pl.workspace_id=? AND pl.pipeline_table = ? AND pl.pipeline_row_id = ?
     ORDER BY wi.created_at DESC
     LIMIT 200
   `;
   try {
-    return await db.prepare(sql).all<LinkedItemRow>(tableId, rowId);
+    return await db.prepare(sql).all<LinkedItemRow>(workspaceId,tableId, rowId);
   } catch {
     return [];
   }
@@ -73,7 +73,7 @@ export async function GET(
   if (!row) {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
-  const links = await loadLinkedItems(tableId, id);
+  const links = await loadLinkedItems(resolved.workspace.id, tableId, id);
   return NextResponse.json({
     table: resolved.table,
     workspace_id: resolved.workspace.id,
@@ -103,7 +103,7 @@ export async function PATCH(
     if (!row) return NextResponse.json({ error: 'not_found' }, { status: 404 });
     if (PIPELINE_TABLE_IDS.has(tableId)) {
       // Pass workspaceId so changes to match keys (e.g. updating a deal's
-      // domain) backfill new pipeline_links against existing items right
+      // domain) backfill new scoped_pipeline_links against existing items right
       // away — same shape as the create path.
       await syncPipelineRowToGraph(tableId as PipelineTable, id, {
         workspaceId: resolved.workspace.id,
@@ -129,7 +129,7 @@ export async function DELETE(
   const ok = await deleteCustomRow(resolved.table, id);
   if (!ok) return NextResponse.json({ error: 'not_found' }, { status: 404 });
   if (PIPELINE_TABLE_IDS.has(tableId)) {
-    await removePipelineRowFromGraph(tableId as PipelineTable, id);
+    await removePipelineRowFromGraph(resolved.workspace.id,tableId as PipelineTable, id);
   }
   return NextResponse.json({ ok: true });
 }

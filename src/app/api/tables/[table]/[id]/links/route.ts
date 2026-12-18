@@ -1,3 +1,4 @@
+import {customStore} from '@/lib/db/stores';
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
@@ -12,25 +13,6 @@ export const dynamic = 'force-dynamic';
 interface LinkBody {
   source?: unknown;
   source_id?: unknown;
-}
-
-/**
- * Reconcile last_touch on the pipeline row against pipeline_links join
- * work_items. Mirrors the logic in `pipelines/persist.ts` but stays inside
- * this API route so manual pin/unpin actions get the same freshness update.
- */
-async function reconcileLastTouch(tableId: string, rowId: string): Promise<void> {
-  const db = getLibsqlDb();
-  const sql = `UPDATE "${tableId}" SET last_touch = (
-      SELECT MAX(wi.created_at) FROM pipeline_links pl
-      JOIN work_items wi ON wi.source = pl.item_source AND wi.source_id = pl.item_source_id
-      WHERE pl.pipeline_table = ? AND pl.pipeline_row_id = "${tableId}".id
-    ) WHERE id = ?`;
-  try {
-    await db.prepare(sql).run(tableId, rowId);
-  } catch {
-    // last_touch column missing — ignore.
-  }
 }
 
 export async function POST(
@@ -59,17 +41,20 @@ export async function POST(
   }
 
   const db = getLibsqlDb();
+  const item = await db.prepare('SELECT id FROM work_items WHERE workspace_id=? AND source=? AND source_id=?')
+    .get(resolved.workspace.id,source,sourceId);
+  if (!item) return NextResponse.json({error:'not_found'},{status:404});
   await db
     .prepare(
-      `INSERT OR IGNORE INTO pipeline_links
+      `INSERT OR IGNORE INTO scoped_pipeline_links
         (id, workspace_id, pipeline_table, pipeline_row_id, item_source, item_source_id, match_reason, confidence)
        VALUES (?, ?, ?, ?, ?, ?, 'manual', 1.0)`,
     )
     .run(randomUUID(), resolved.workspace.id, tableId, rowId, source, sourceId);
 
-  await reconcileLastTouch(tableId, rowId);
+  await customStore.reconcile(resolved.workspace.id,tableId,rowId);
   if (PIPELINE_TABLE_IDS.has(tableId)) {
-    await syncPipelineRowToGraph(tableId as PipelineTable, rowId);
+    await syncPipelineRowToGraph(tableId as PipelineTable, rowId,{workspaceId:resolved.workspace.id,backfillMatches:false});
   }
   return NextResponse.json({ ok: true });
 }
@@ -107,18 +92,18 @@ export async function DELETE(
   const db = getLibsqlDb();
   const result = await db
     .prepare(
-      `DELETE FROM pipeline_links
-        WHERE pipeline_table = ?
+      `DELETE FROM scoped_pipeline_links
+        WHERE workspace_id=? AND pipeline_table = ?
           AND pipeline_row_id = ?
           AND item_source = ?
           AND item_source_id = ?
           AND match_reason = 'manual'`,
     )
-    .run(tableId, rowId, source, sourceId);
+    .run(resolved.workspace.id, tableId, rowId, source, sourceId);
 
-  await reconcileLastTouch(tableId, rowId);
+  await customStore.reconcile(resolved.workspace.id,tableId,rowId);
   if (PIPELINE_TABLE_IDS.has(tableId)) {
-    await syncPipelineRowToGraph(tableId as PipelineTable, rowId);
+    await syncPipelineRowToGraph(tableId as PipelineTable, rowId,{workspaceId:resolved.workspace.id,backfillMatches:false});
   }
   return NextResponse.json({ ok: true, removed: result.changes });
 }

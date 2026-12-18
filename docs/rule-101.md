@@ -63,3 +63,7 @@ The Google fixture in `npm run test:hosted` submits 100 simultaneous copies of a
 A signed-in, same-origin DELETE request starts the cleanup. One libSQL write batch resolves ownership, reads encrypted credentials and removes workspace records in dependency order. A database error rolls back the batch before any provider call. After commit, Workgraph attempts provider revocation and asks WorkOS to delete the identity. A failed identity request returns 503 and keeps the session cookie for a user-initiated retry. Already absent identities count as success.
 
 Before launch, verify a large deletion against staging transaction limits, confirm Google watch expiration and revocation, and test recovery if the client disconnects after commit. The local test uses a mocked identity provider. Legacy custom tables can have shared names and no verified owner. Never drop them by config name. Review historical ownership and migrate or quarantine them before enabling those workflows for paying tenants.
+
+## Custom tables and graph events
+
+Row actions and source changes resolve one owner. Rebuilds only process that workspace and skip the fresh-ingestion Gmail enrichment hook. Link reconciliation skips historical matching when no row match fields changed. Table reads do not run custom DDL. See docs/schema-review.md for the ownership migration, query plans and rollback.

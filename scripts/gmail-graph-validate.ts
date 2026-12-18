@@ -79,7 +79,7 @@ async function snapshot(label: string): Promise<Snapshot> {
     )
     .get<{ c: number }>();
   const pipelineLinksRow = await db
-    .prepare(`SELECT COUNT(*) AS c FROM pipeline_links`)
+    .prepare(`SELECT COUNT(*) AS c FROM scoped_pipeline_links`)
     .get<{ c: number }>()
     .catch(() => ({ c: 0 }));
   const pipelineNodesRow = await db
@@ -100,7 +100,7 @@ async function snapshot(label: string): Promise<Snapshot> {
   console.log(`gmail enriched_at set:   ${gmailEnrichedRow?.c ?? 0}`);
   console.log(`gmail with chunks:       ${gmailWithChunksRow?.c ?? 0}`);
   console.log(`gmail with embeddings:   ${gmailWithEmbedRow?.c ?? 0}`);
-  console.log(`pipeline_links rows:     ${pipelineLinksRow?.c ?? 0}`);
+  console.log(`scoped_pipeline_links rows:     ${pipelineLinksRow?.c ?? 0}`);
   console.log(`synthetic pipeline nodes:${pipelineNodesRow?.c ?? 0}`);
 
   return {
@@ -164,7 +164,7 @@ async function main() {
 
   // 4. Pipeline graph materialization
   console.log('\n[4/4] Pipeline graph materialization…');
-  const pg = await rebuildPipelineMatchesAndGraph();
+  const pg = await rebuildPipelineMatchesAndGraph(target.id);
   console.log(`   itemsMatched=${pg.itemsMatched} scanned=${pg.scanned} synced=${pg.synced}`);
 
   const after = await snapshot('AFTER');
@@ -175,7 +175,7 @@ async function main() {
   console.log(`gmail enriched:        ${before.gmailEnrichedCount} → ${after.gmailEnrichedCount}  (Δ ${after.gmailEnrichedCount - before.gmailEnrichedCount})`);
   console.log(`gmail chunked:         ${before.gmailWithChunks} → ${after.gmailWithChunks}  (Δ ${after.gmailWithChunks - before.gmailWithChunks})`);
   console.log(`gmail embedded:        ${before.gmailWithEmbeddings} → ${after.gmailWithEmbeddings}  (Δ ${after.gmailWithEmbeddings - before.gmailWithEmbeddings})`);
-  console.log(`pipeline_links:        ${before.pipelineLinks} → ${after.pipelineLinks}  (Δ ${after.pipelineLinks - before.pipelineLinks})`);
+  console.log(`scoped_pipeline_links:        ${before.pipelineLinks} → ${after.pipelineLinks}  (Δ ${after.pipelineLinks - before.pipelineLinks})`);
   console.log(`pipeline nodes:        ${before.pipelineNodes} → ${after.pipelineNodes}  (Δ ${after.pipelineNodes - before.pipelineNodes})`);
 
   // Sample a few new gmail-gmail links to show the quality
