@@ -32,18 +32,16 @@ export async function deleteWorkosUser(userId: string): Promise<boolean> {
       `${WORKOS_API_BASE}/user_management/users/${encodeURIComponent(userId)}`,
       {
         method: 'DELETE',
+        signal: AbortSignal.timeout(8000),
         headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
       },
     );
     if (res.status === 204 || res.status === 200) return true;
     if (res.status === 404) return true; // already deleted — idempotent
-    const txt = await res.text().catch(() => '');
-    console.error(
-      `[workos-admin] delete user ${userId} failed: ${res.status} ${txt.slice(0, 200)}`,
-    );
+    console.error('[workos-admin] deletion failed', res.status);
     return false;
-  } catch (err: any) {
-    console.error(`[workos-admin] delete user ${userId} threw: ${err?.message ?? err}`);
+  } catch {
+    console.error('[workos-admin] deletion request failed');
     return false;
   }
 }

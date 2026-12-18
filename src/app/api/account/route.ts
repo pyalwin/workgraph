@@ -22,13 +22,19 @@ export const dynamic = 'force-dynamic';
 const WORKOS_COOKIE_NAME = process.env.WORKOS_COOKIE_NAME || 'wos-session';
 const WG_WORKSPACE_COOKIE = 'wg-workspace';
 
-export async function DELETE() {
+export async function DELETE(request: Request) {
+  if (request.headers.get('origin') !== new URL(request.url).origin) {
+    return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
+  }
   const { user } = await withAuth();
   if (!user) {
     return NextResponse.json({ error: 'unauthenticated' }, { status: 401 });
   }
   try {
     const result = await deleteUserAccount(user.id);
+    if (!result.ok) {
+      return NextResponse.json({ ok: false, error: 'Workspace removed. Retry deletion to finish closing your sign-in account.' }, { status: 503 });
+    }
     const res = NextResponse.json({
       ...result,
       signOutUrl: '/',
@@ -36,9 +42,9 @@ export async function DELETE() {
     res.cookies.set(WORKOS_COOKIE_NAME, '', { path: '/', maxAge: 0 });
     res.cookies.set(WG_WORKSPACE_COOKIE, '', { path: '/', maxAge: 0 });
     return res;
-  } catch (err: any) {
+  } catch {
     return NextResponse.json(
-      { ok: false, error: err?.message ?? 'unknown error' },
+      { ok: false, error: 'Could not confirm workspace deletion. Please retry.' },
       { status: 500 },
     );
   }

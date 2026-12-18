@@ -33,3 +33,15 @@ These are arithmetic scenarios. Peak rates, user concurrency, retention and even
 - Replay synthetic tenant traffic against a staging database with representative data. Include one noisy tenant, duplicate and out-of-order delivery, delayed webhooks, provider throttling and worker failure. Measure ingest latency, queue age, drain time, write contention, search latency and dashboard p95.
 - Reconcile accepted event IDs against processed, deduplicated and failed IDs. Verify isolation across tenants and restoration from backup. Measure the cost of one million deliveries and one active workspace, including Vercel, storage, queue, model and embedding charges.
 - The local 50,000-item benchmark exercises only dashboard reads. It does not validate one billion events or 100,000 concurrent users. Set customer-facing service objectives before accepting a production capacity commitment.
+
+## Local tenant benchmark
+
+Run `npx tsx scripts/benchmark-tenants.ts` to create and remove a temporary file-backed database. Each timed sample resolves the workspace by user ID and loads the dashboard. Each result must contain the expected item count. The fixture gives each synthetic user one workspace and adds 9,990 items to each of the first 100 workspaces in phase two.
+
+| Total items | Items per sampled workspace | Sequential reads | Median | p95 | p99 |
+| --- | --- | --- | --- | --- | --- |
+| 1,000,000 | 10 | 500 | 1.56 ms | 3.70 ms | 33.44 ms |
+| 1,999,000 | 10,000 | 100 | 4.00 ms | 9.13 ms | 23.23 ms |
+| 1,999,000 | 10 | 500 | 1.63 ms | 3.22 ms | 13.97 ms |
+
+One local run with 100,000 workspace owners, synthetic email titles, no bodies, vectors or populated action tables. A build was running concurrently. The second phase approximates the target mean item count for only 100 workspaces. These timings exclude network requests, authentication, browser rendering, concurrent writes and event processing. They establish a regression baseline for indexed reads. They cannot predict hosted throughput, tail latency or storage at one billion events.

@@ -141,6 +141,7 @@ export async function revokeOauthToken(provider: string, accessToken: string): P
     if (key === 'google') {
       await fetch('https://oauth2.googleapis.com/revoke', {
         method: 'POST',
+        signal: AbortSignal.timeout(5000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token: accessToken }).toString(),
       }).catch((err) => {
@@ -151,6 +152,7 @@ export async function revokeOauthToken(provider: string, accessToken: string): P
     if (key === 'notion') {
       await fetch('https://api.notion.com/v1/oauth/revoke', {
         method: 'POST',
+        signal: AbortSignal.timeout(5000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
@@ -165,6 +167,7 @@ export async function revokeOauthToken(provider: string, accessToken: string): P
     if (key === 'linear') {
       await fetch('https://api.linear.app/oauth/revoke', {
         method: 'POST',
+        signal: AbortSignal.timeout(5000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -178,6 +181,7 @@ export async function revokeOauthToken(provider: string, accessToken: string): P
     if (key === 'slack') {
       await fetch('https://slack.com/api/auth.revoke', {
         method: 'POST',
+        signal: AbortSignal.timeout(5000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/x-www-form-urlencoded',

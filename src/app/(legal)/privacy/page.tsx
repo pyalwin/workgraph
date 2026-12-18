@@ -85,12 +85,12 @@ export default function PrivacyPage() {
 
       <h2>6. Retention</h2>
       <p>
-        Data is retained for as long as your account is active. When you delete
-        your account, the service performs a hard delete: workspace data,
-        OAuth tokens (revoked at the provider where supported), connector
-        configs, custom tables, and your authentication identity are all
-        removed. Backups are retained on a rolling basis (typically up to 30
-        days) before being purged.
+        Deleting your account removes records linked to your workspace from
+        the active database, then requests deletion of your WorkOS identity.
+        We attempt to revoke supported connections. You can also revoke access
+        directly with each provider. Older shared tables and records without
+        verified ownership require manual review. Contact us below for help
+        with these records or questions about backup retention.
       </p>
 
       <h2>7. Your rights</h2>
@@ -98,8 +98,7 @@ export default function PrivacyPage() {
         <li><strong>Access:</strong> all your data is visible in the app. You can export or
           screenshot it directly.</li>
         <li><strong>Correction:</strong> edit any item or remove individual records via the UI.</li>
-        <li><strong>Deletion:</strong> Settings → Account → Delete account performs a complete
-          wipe.</li>
+        <li><strong>Deletion:</strong> Settings → Account → Delete account starts the process described above.</li>
         <li><strong>Disconnection:</strong> Settings → Connectors → Disconnect for any source removes
           its OAuth token and its synced items.</li>
       </ul>

@@ -68,8 +68,8 @@ export function SettingsAccountSection() {
             Delete account
           </div>
           <div className="text-[0.78rem] text-[#666] mt-1 leading-relaxed">
-            Permanently removes your workspace and every item synced into it,
-            revokes the OAuth tokens for connected apps where the provider
+            Permanently removes your workspace and items linked to it,
+            attempts to revoke the OAuth tokens for connected apps where the provider
             allows it, and closes your account at our identity provider
             (WorkOS). After this completes you'll be signed out and any
             attempt to sign back in with the same email will create a fresh
@@ -109,9 +109,10 @@ export function SettingsAccountSection() {
                   <div className="text-sm text-[#555] mt-1.5 leading-relaxed">
                     This will permanently:
                     <ul className="list-disc pl-5 mt-2 space-y-0.5 text-[0.85rem]">
-                      <li>Delete your workspace and all items synced into it</li>
+                      <li>Delete your workspace and items linked to it</li>
+                      <li>Older records without verified ownership require separate review</li>
                       <li>Remove every connector configuration and OAuth token</li>
-                      <li>Revoke access at each connected provider where supported</li>
+                      <li>Request revocation at each connected provider where supported</li>
                       <li>Close your account at our identity provider (WorkOS)</li>
                     </ul>
                   </div>

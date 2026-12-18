@@ -29,12 +29,13 @@ export async function getSourceDataStats(source: string, workspaceId: string): P
   return { source, sharedWith: [], ...stats! };
 }
 
-export async function cleanupSourceData(source: string, workspaceId: string): Promise<CleanupResult> {
-  await ensureSchemaAsync();
-  const items = '(SELECT id FROM work_items WHERE source=? AND workspace_id=?)';
+export function itemDeletes(scope: 'source' | 'account') {
+  const filter = scope === 'source' ? 'source=? AND workspace_id=?'
+    : 'workspace_id IN (SELECT id FROM workspace_config WHERE auth_user_id=?)';
+  const items = `(SELECT id FROM work_items WHERE ${filter})`;
   const chunks = '(SELECT id FROM item_chunks WHERE item_id IN ' + items + ')';
   const links = 'source_item_id IN ' + items + ' OR target_item_id IN ' + items;
-  const statements = {
+  return {
     evidence: `DELETE FROM item_links_chunks WHERE link_id IN (SELECT id FROM links WHERE ${links})
       OR source_chunk_id IN ${chunks} OR target_chunk_id IN ${chunks}`,
     meta: `DELETE FROM chunk_embeddings_meta WHERE chunk_id IN ${chunks}`,
@@ -52,8 +53,15 @@ export async function cleanupSourceData(source: string, workspaceId: string): Pr
     entityMentionsDeleted: `DELETE FROM entity_mentions WHERE item_id IN ${items}`,
     empty: `DELETE FROM empty_chunk_items WHERE item_id IN ${items}`,
     chunksDeleted: `DELETE FROM item_chunks WHERE item_id IN ${items}`,
+    itemsDeleted: `DELETE FROM work_items WHERE ${filter}`,
+  };
+}
+
+export async function cleanupSourceData(source: string, workspaceId: string): Promise<CleanupResult> {
+  await ensureSchemaAsync();
+  const statements = {
+    ...itemDeletes('source'),
     pipeline: 'DELETE FROM pipeline_links WHERE item_source=? AND workspace_id=?',
-    itemsDeleted: 'DELETE FROM work_items WHERE source=? AND workspace_id=?',
     reset: `UPDATE workspace_connector_configs SET last_sync_items=0, last_sync_completed_at=NULL,
       last_sync_started_at=NULL, last_sync_status=NULL, last_sync_error=NULL, last_sync_log=NULL,
       sync_marker=NULL, updated_at=datetime('now') WHERE source=? AND workspace_id=?`,
