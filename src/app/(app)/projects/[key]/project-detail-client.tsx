@@ -131,7 +131,7 @@ export function ProjectDetailClient({ projectKey }: { projectKey: string }) {
 
   return (
     <div className="proj-page">
-      <Link href="/projects" className="proj-back">
+      <Link prefetch={false} href="/projects" className="proj-back">
         <span className="arrow">←</span> Back to projects
       </Link>
 
@@ -148,7 +148,7 @@ export function ProjectDetailClient({ projectKey }: { projectKey: string }) {
             </span>
           </div>
           <div className="proj-header-actions">
-            <Link
+            <Link prefetch={false}
               href={`/projects/${projectKey.toLowerCase()}/almanac`}
               className="proj-almanac-link"
               title="Open the project's product almanac"

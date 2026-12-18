@@ -136,3 +136,30 @@ Run `npx tsx --test scripts/test-ingest.ts` for duplicate and stale deliveries, 
 ### Explicit entity extraction
 
 The legacy command-line extractor defaults to the default workspace. It selects candidates by workspace and creation time with an indexed check for existing mentions. Even a forced run stays inside the selected workspace. It reads at most 8,000 body characters, loads that workspace's mapping and saves aliases, tags and mentions in one transaction per item. The adapter verifies input and ownership again before writing. Replaying the same mentions changes zero rows, including when offsets are absent. A forced run can still spend model tokens. Keep the legacy full processing script confined to isolated single-tenant data because other phases still perform global maintenance.
+
+## Public traffic and workspace navigation
+
+The public homepage is generated at build time. It does not read cookies or call WorkOS. **Open WorkGraph** is a plain link to the protected dashboard. WorkOS handles signed-out visitors when they follow that link. Cookies, viewer identity and provider secrets must stay out of the public HTML. Keep the proxy exception exact. A static route still consumes CDN requests and bandwidth.
+
+Private links require an explicit navigation. Leave Next.js prefetch disabled for workspace menus, project cards and tables. Settings tabs and connector selection update the local URL through browser history. A selected connector can still load its own data statistics. Browser focus can trigger AuthKit session verification and a fresh subscription snapshot.
+
+The layout and dashboard share a React request cache keyed by the authenticated user. The database reads the workspace ID, navigation fields and configured source names through the existing ownership and connector indexes. The browser cannot override the workspace ID from local storage. Startup and onboarding use this summary without calling the workspace list, ownership or connector configuration endpoints. Workspace mutations refresh the summary. Settings shares a single connector snapshot between its directory and detail panel and updates the banner from the same data. The last listener aborts an outstanding token request. Overlapping focus and network recovery events share the pending handshake. A successful subscription still requests a catch-up snapshot so changes during the connection window are visible.
+
+### Release checks
+
+1. Run `npm run test:hosted` for indexed lookups, browser state, overlapping notifications and signed-out paths.
+2. Run `npm run build -- --webpack` followed by `npm run test:public-build`. The HTTP test starts an isolated loopback server, checks the prerender manifest, compares public HTML with and without a workspace cookie and requires 50 cache hits. It also checks that signed-out dashboard and workspace API requests redirect to WorkOS without following the redirect.
+3. In staging inspect Vercel route metrics for the homepage and proxy separately from private pages. Test a real sign-in, account switch, workspace creation and deep link. Confirm that a connector status event leaves in-progress edits intact and that moving between settings tabs does not read the full directory again unless it remounts.
+
+### Local results
+
+At a5ff8ae the production homepage returned a private, no-store response and had no prerender entry. In a single 50-request loopback run the median was 24.44 ms. After the change, two independent HTTP release checks each recorded 50 cache hits in 50 requests with medians of 5.21 and 7.31 ms. Neither hit rate nor loopback latency establishes Vercel CPU savings. Measure deployment traffic, regional caches, bot volume and route costs separately.
+
+Run `npx tsx scripts/benchmark-workspace-shell.ts` with Node 24. The fixture has an Operations workspace and four configured connectors. It compares the old dashboard ownership read, workspace list and connector endpoint path with one workspace summary read. Calls count libSQL client execute operations after preparation. Bytes count uncompressed JSON for the corresponding navigation and connector state. They exclude session handling, dashboard contents, HTTP headers and React transport.
+
+| Sync log bytes per connector | Prior calls | Current calls | Prior JSON bytes | Current JSON bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 4 | 1 | 8,177 | 1,023 |
+| 4,096 | 4 | 1 | 24,561 | 1,023 |
+
+The browser fixture covers the provider, onboarding and suggestions using simulated DOM events. Twenty focus and online events while connecting make one token request. Twenty refresh events during a connector read produce a single trailing read. Check an authenticated production browser separately, including AuthKit session checks, realtime catch-up and provider-specific callbacks.

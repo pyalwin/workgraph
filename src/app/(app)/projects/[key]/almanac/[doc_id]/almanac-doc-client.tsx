@@ -529,7 +529,7 @@ export function AlmanacDocClient({ projectKey, docId }: AlmanacDocClientProps) {
   return (
     <div className="proj-page almanac-doc-page">
       {/* ── Back link ── */}
-      <Link
+      <Link prefetch={false}
         href={`/projects/${projectKey.toLowerCase()}`}
         className="proj-back"
       >
@@ -816,7 +816,7 @@ function VersionSwitcher({
         <div style={versionSwitcherStyles.popover} role="menu">
           <div style={versionSwitcherStyles.popoverHead}>
             <span>Almanac versions</span>
-            <Link
+            <Link prefetch={false}
               href={`/projects/${projectKey.toLowerCase()}/almanac?all=1`}
               style={versionSwitcherStyles.popoverHeadLink}
               onClick={() => setOpen(false)}
@@ -840,7 +840,7 @@ function VersionSwitcher({
                   : new Date(v.created_at).toLocaleDateString();
                 return (
                   <li key={v.id}>
-                    <Link
+                    <Link prefetch={false}
                       href={`/projects/${projectKey.toLowerCase()}/almanac/${v.id}`}
                       style={{
                         ...versionSwitcherStyles.versionRow,

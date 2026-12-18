@@ -197,7 +197,7 @@ function ProjectsList({ output }: { output: ProjectsOut }) {
   return (
     <div className="tool-grid">
       {output.projects.map((p) => (
-        <Link key={p.key} href={`/projects/${p.key}`} className="proj-card">
+        <Link prefetch={false} key={p.key} href={`/projects/${p.key}`} className="proj-card">
           <div className="proj-card-head">
             <span className="proj-card-key">{p.key}</span>
             <HealthDot status={p.health} />
@@ -222,7 +222,7 @@ function ProjectDetail({ output }: { output: ProjectDetailOut }) {
   return (
     <div className="tool-card-lg">
       <div className="tool-card-lg-head">
-        <Link href={`/projects/${output.project.key}`} className="tool-card-lg-title">
+        <Link prefetch={false} href={`/projects/${output.project.key}`} className="tool-card-lg-title">
           {output.project.name}
         </Link>
         <span className="tool-card-lg-key">{output.project.key}</span>
@@ -274,7 +274,7 @@ function ProjectChip({ output }: { output: FindProjectOut }) {
     );
   }
   return (
-    <Link href={`/projects/${output.key}`} className="proj-chip">
+    <Link prefetch={false} href={`/projects/${output.key}`} className="proj-chip">
       <span className="proj-chip-key">{output.key}</span>
       <span className="proj-chip-name">{output.name}</span>
       <span className="proj-chip-arrow">→</span>

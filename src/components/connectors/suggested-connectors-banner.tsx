@@ -1,21 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { useWorkgraphState } from '@/components/workspace/workgraph-state';
 import { WORKSPACE_PRESETS } from '@/components/workspace/workspace-onboarding';
 import { optionsForSlot } from '@/lib/connectors/preset-mapping';
 import { CONNECTOR_PRESETS } from '@/lib/connectors/presets';
 
-interface SavedRow {
-  source: string;
-  status: 'configured' | 'skipped' | 'error' | 'pending';
-}
-
 export function SuggestedConnectorsBanner() {
   const { activeWorkspace } = useWorkgraphState();
-  const [installed, setInstalled] = useState<Record<string, SavedRow>>({});
+
   const [dismissed, setDismissed] = useState(false);
 
   const dismissKey = `wg-banner-dismissed-${activeWorkspace.id}`;
@@ -31,23 +26,6 @@ export function SuggestedConnectorsBanner() {
     return out;
   }, [activeWorkspace.preset]);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/connectors`);
-      const data = await res.json();
-      if (!data.ok) return;
-      const next: Record<string, SavedRow> = {};
-      for (const c of data.configs) next[c.source] = { source: c.source, status: c.status };
-      setInstalled(next);
-    } catch {
-      // non-fatal
-    }
-  }, [activeWorkspace.id]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
   useEffect(() => {
     try {
       setDismissed(localStorage.getItem(dismissKey) === '1');
@@ -56,7 +34,7 @@ export function SuggestedConnectorsBanner() {
     }
   }, [dismissKey]);
 
-  const missing = suggestedSources.filter((s) => !installed[s] || installed[s].status !== 'configured');
+  const missing = suggestedSources.filter((s) => !activeWorkspace.configuredSources.includes(s));
   if (dismissed || missing.length === 0) return null;
 
   const dismiss = () => {
@@ -82,7 +60,7 @@ export function SuggestedConnectorsBanner() {
           {previewLabels.join(' · ')}{more > 0 ? ` · +${more} more` : ''}
         </div>
       </div>
-      <Link href="/settings?tab=connectors" className="btn btn-primary btn-sm">
+      <Link prefetch={false} href="/settings?tab=connectors" className="btn btn-primary btn-sm">
         Install
       </Link>
       <button

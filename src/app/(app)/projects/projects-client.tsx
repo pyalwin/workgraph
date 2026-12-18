@@ -317,7 +317,7 @@ function Ledger({ items, atRiskOnTop }: { items: DisplayCard[]; atRiskOnTop: boo
 
 function LedgerRow({ p }: { p: DisplayCard }) {
   return (
-    <Link
+    <Link prefetch={false}
       href={`/projects/${p.key}`}
       className="ledger-row"
       style={{ color: 'inherit', textDecoration: 'none' }}
@@ -530,7 +530,7 @@ function Atlas({ items }: { items: DisplayCard[] }) {
             </h3>
             <div className="atlas-grid">
               {list.map((p) => (
-                <Link
+                <Link prefetch={false}
                   key={p.key}
                   href={`/projects/${p.key}`}
                   className="atlas-card"

@@ -72,7 +72,7 @@ const PRESETS = [
 ];
 
 export function SettingsAdvancedSection() {
-  const { refreshWorkspaces } = useWorkgraphState();
+  const { refreshWorkspaces, setupComplete: hasWorkspace } = useWorkgraphState();
   const [config, setConfig] = useState<any>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceRow[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -111,7 +111,6 @@ export function SettingsAdvancedSection() {
   const [enrichResult, setEnrichResult] = useState<{ ok: boolean; enrich?: { scanned: number; enriched: number; skipped: number }; chunk?: { items: number; chunks: number } | null; embed?: { embedded?: number; failed?: number } | null; crossref?: { items: number; links: number } | null; pipeline?: { itemsMatched: number; scanned: number; synced: number } | null; error?: string } | null>(null);
   // Phase 4: each user owns exactly one workspace. Hide the "Add Workspace"
   // form once the user has one.
-  const [hasWorkspace, setHasWorkspace] = useState(false);
   const [workspaceCreateError, setWorkspaceCreateError] = useState<string | null>(null);
 
   const fetchSyncStatus = () => {
@@ -137,12 +136,6 @@ export function SettingsAdvancedSection() {
       .then((r) => r.json())
       .then((data) => setWorkspaces(data.workspaces || []))
       .catch(() => {});
-    fetch('/api/workspaces/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setHasWorkspace(Boolean(data.hasWorkspace));
-      })
-      .catch(() => {});
     fetchSyncStatus();
     fetch('/api/enrichment/gmail')
       .then((r) => (r.ok ? r.json() : null))
@@ -165,7 +158,6 @@ export function SettingsAdvancedSection() {
     }
     setWorkspaces((prev) => [...prev, data.workspace]);
     await refreshWorkspaces();
-    setHasWorkspace(true);
     setWorkspaceForm((prev) => ({ ...prev, name: '' }));
   };
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback, useRef } from 'react';
+import type { WorkspaceSummary } from '@/lib/db/workspace-shell-store';
 import { useRouter } from 'next/navigation';
 
 export type Theme = 'warm' | 'mono';
@@ -38,19 +39,6 @@ const DEFAULTS: WgState = {
   showPillars: false,
 };
 
-export interface WorkspaceSummary {
-  id: string;
-  name: string;
-  preset: string;
-  enabled: boolean;
-  modules: Record<string, boolean>;
-  ui?: {
-    menu?: Array<{ id: string; label: string; href: string; module?: string }>;
-    roles?: Array<{ id: string; label: string; description?: string; primarySource?: string }>;
-    terminology?: Record<string, string>;
-  };
-}
-
 interface Ctx {
   state: WgState;
   setState: (update: Partial<WgState> | ((s: WgState) => WgState)) => void;
@@ -59,23 +47,30 @@ interface Ctx {
   setupComplete: boolean;
   loadingWorkspaces: boolean;
   refreshWorkspaces: () => Promise<void>;
+  updateConfiguredSources: (id: string, sources: string[]) => void;
 }
 
 const WgCtx = createContext<Ctx | null>(null);
 
-export function WorkgraphStateProvider({ children }: { children: ReactNode }) {
+export function WorkgraphStateProvider({ children, initial }: { children: ReactNode; initial: WorkspaceSummary[] }) {
   const router = useRouter();
-  const [state, setStateRaw] = useState<WgState>(DEFAULTS);
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [setupComplete, setSetupComplete] = useState(false);
-  const [loadingWorkspaces, setLoadingWorkspaces] = useState(true);
+  const [state, setStateRaw] = useState<WgState>(() => ({
+    ...DEFAULTS, workspaceId: initial.find(w => w.enabled)?.id ?? initial[0]?.id ?? DEFAULTS.workspaceId,
+  }));
+  const [workspaces, setWorkspaces] = useState(initial);
+  const setupComplete = workspaces.some(w => w.enabled);
+  const [refreshing, setRefreshing] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const prevWorkspaceId = useRef<string | null>(null);
 
   useEffect(() => {
     try {
       const raw = localStorage.getItem('wg-tweaks');
-      if (raw) setStateRaw({ ...DEFAULTS, ...JSON.parse(raw) });
+      // A previous browser session may belong to another account.
+      if (raw) {
+        const preferences = JSON.parse(raw);
+        setStateRaw(prev => ({ ...prev, ...preferences, workspaceId: prev.workspaceId }));
+      }
     } catch {
       // ignore
     }
@@ -83,35 +78,33 @@ export function WorkgraphStateProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshWorkspaces = useCallback(async () => {
+    setRefreshing(true);
     try {
-      setLoadingWorkspaces(true);
-      const res = await fetch('/api/workspaces');
+      const res = await fetch('/api/workspaces?view=shell', { cache: 'no-store', redirect: 'error' });
+      if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data.workspaces)) {
-        const nextWorkspaces = data.workspaces.map((w: any) => ({
-          id: w.id,
-          name: w.name,
-          preset: w.preset,
-          enabled: w.enabled ?? true,
-          modules: w.modules || {},
-          ui: w.ui || {},
-        }));
-        setWorkspaces(nextWorkspaces);
-        setSetupComplete(Boolean(data.setupComplete ?? nextWorkspaces.some((w: WorkspaceSummary) => w.enabled !== false)));
-
-        // Phase 4: bind the active workspace to the user's owned workspace
-        // (the API only returns workspaces auth_user_id matches). Pick the
-        // first enabled one and sync state + cookie.
-        const owned = nextWorkspaces.find((w: WorkspaceSummary) => w.enabled !== false) ?? nextWorkspaces[0];
-        if (owned) {
-          setStateRaw((prev) => (prev.workspaceId === owned.id ? prev : { ...prev, workspaceId: owned.id }));
-        }
-      }
+      if (!Array.isArray(data.workspaces)) return;
+      const next: WorkspaceSummary[] = data.workspaces;
+      const owned = next.find(w => w.enabled) ?? next[0];
+      setWorkspaces(next);
+      const workspaceId = owned?.id ?? DEFAULTS.workspaceId;
+      // Onboarding and settings handle their own navigation after a mutation.
+      prevWorkspaceId.current = workspaceId;
+      setStateRaw(prev => ({ ...prev, workspaceId }));
     } catch {
-      // Keep local fallback if workspace API is unavailable.
+      // Retain the last confirmed snapshot on a failed refresh.
     } finally {
-      setLoadingWorkspaces(false);
+      setRefreshing(false);
     }
+  }, []);
+
+  const updateConfiguredSources = useCallback((id: string, sources: string[]) => {
+    setWorkspaces(prev => {
+      const current = prev.find(w => w.id === id);
+      if (!current || (current.configuredSources.length === sources.length &&
+        sources.every(source => current.configuredSources.includes(source)))) return prev;
+      return prev.map(w => w.id === id ? {...w, configuredSources: sources} : w);
+    });
   }, []);
 
   const setState = useCallback(
@@ -120,10 +113,6 @@ export function WorkgraphStateProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
-
-  useEffect(() => {
-    refreshWorkspaces();
-  }, [refreshWorkspaces]);
 
   useEffect(() => {
     if (!hydrated || workspaces.length === 0) return;
@@ -165,6 +154,7 @@ export function WorkgraphStateProvider({ children }: { children: ReactNode }) {
     workspaces.find((workspace) => workspace.enabled !== false) ??
     {
       id: 'default',
+      configuredSources: [] as string[],
       name: 'Default Workspace',
       preset: 'bare',
       enabled: true,
@@ -206,7 +196,8 @@ export function WorkgraphStateProvider({ children }: { children: ReactNode }) {
         workspaces,
         activeWorkspace,
         setupComplete,
-        loadingWorkspaces,
+        loadingWorkspaces: !hydrated || refreshing,
+        updateConfiguredSources,
         refreshWorkspaces,
       }}
     >

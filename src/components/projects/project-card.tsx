@@ -34,7 +34,7 @@ export function ProjectCard({
   velocity, velocityDeltaPct, openCount, staleCount, prCount,
 }: ProjectCardProps) {
   return (
-    <Link href={`/projects/${projectKey}`} className="no-underline block">
+    <Link prefetch={false} href={`/projects/${projectKey}`} className="no-underline block">
       <div className="bg-surface border border-black/[0.07] rounded-card p-[22px] transition-all hover:shadow-[0_4px_20px_rgba(0,0,0,0.04)] hover:border-black/[0.13] cursor-pointer">
         {/* Header */}
         <div className="flex items-center justify-between mb-2">

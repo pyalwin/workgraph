@@ -1,31 +1,26 @@
-import Link from 'next/link';
-import { withAuth } from '@workos-inc/authkit-nextjs';
+// Keep this route cacheable for every visitor. A dashboard navigation goes
+// through AuthKit only when the visitor chooses to open the app.
+export const dynamic = 'error';
 
-export const dynamic = 'force-dynamic';
-
-export default async function LandingPage() {
-  const { user } = await withAuth();
-  const ctaHref = user ? '/dashboard' : '/sign-in';
-  const ctaLabel = user ? 'Open dashboard' : 'Sign in';
-
+export default function LandingPage() {
   return (
     <main className="landing">
       <div className="landing-grain" aria-hidden="true" />
 
       <header className="landing-nav">
-        <Link href="/" className="landing-brand">
+        <a href="/" className="landing-brand">
           <span className="landing-brand-mark">W</span>
           <span className="landing-brand-name">WorkGraph</span>
-        </Link>
+        </a>
         <nav className="landing-nav-links">
           <a href="#how" className="landing-nav-anchor">How it works</a>
           <a href="#features" className="landing-nav-anchor">Features</a>
           <a href="https://github.com/pyalwin/workgraph" target="_blank" rel="noopener noreferrer">
             GitHub
           </a>
-          <Link href={ctaHref} className="landing-nav-cta">
-            {ctaLabel}
-          </Link>
+          <a href="/dashboard" className="landing-nav-cta">
+            Open WorkGraph
+          </a>
         </nav>
       </header>
 
@@ -33,7 +28,7 @@ export default async function LandingPage() {
       <section className="landing-hero">
         <div className="landing-hero-text">
           <p className="landing-eyebrow">
-            <span className="landing-pill-dot" /> Open source · v0.1
+            <span className="landing-pill-dot" /> Open source · WorkGraph
           </p>
           <h1 className="landing-title">
             Your work, finally
@@ -41,15 +36,15 @@ export default async function LandingPage() {
             <em className="landing-title-em">connected.</em>
           </h1>
           <p className="landing-lede">
-            WorkGraph stitches scattered tickets, docs, meetings, and chat back into the
-            thing they actually were — one piece of work. Open source. Bring your own AI.
-            Use it as a managed cloud or self-host.
+            Find the decision behind a task, see which follow-ups are still open, and
+            prepare for your next meeting. WorkGraph connects the records your team
+            already uses.
           </p>
           <div className="landing-cta-row">
-            <Link href={ctaHref} className="landing-cta-primary">
-              {ctaLabel}
+            <a href="/dashboard" className="landing-cta-primary">
+              Open WorkGraph
               <span aria-hidden="true">→</span>
-            </Link>
+            </a>
             <a
               href="https://github.com/pyalwin/workgraph#how-to-use-it"
               className="landing-cta-secondary"
@@ -98,11 +93,11 @@ export default async function LandingPage() {
             </div>
             <div className="landing-step-body">
               <span className="landing-step-num">01 · Connect</span>
-              <h3>Sources, not silos.</h3>
+              <h3>Choose what to connect.</h3>
               <p>
-                OAuth in seconds. Tokens encrypted at rest with a key only your machine
-                holds. Adding a new source is one adapter file — already merged for the
-                eleven biggest.
+                Pick the tools your team uses. Where Google briefings are enabled, grant
+                read-only access to Gmail and Calendar to see messages that may need a reply
+                and upcoming meetings.
               </p>
               <ul className="landing-step-chips">
                 <li>jira</li>
@@ -162,8 +157,8 @@ export default async function LandingPage() {
       {/* ─── Bento features ─────────────────── */}
       <section className="landing-features" id="features">
         <header className="landing-section-head">
-          <p className="landing-section-eyebrow">Built different</p>
-          <h2 className="landing-section-title">No lock-in. No telemetry. No surprises.</h2>
+          <p className="landing-section-eyebrow">Features</p>
+          <h2 className="landing-section-title">Explore your work and choose how to run it.</h2>
         </header>
 
         <div className="landing-bento">
@@ -227,15 +222,15 @@ export default async function LandingPage() {
       {/* ─── Final CTA ──────────────────────── */}
       <section className="landing-final">
         <p className="landing-section-eyebrow">Ready when you are</p>
-        <h2>Ship the truth, not the chase.</h2>
+        <h2>What needs your attention today?</h2>
         <p>
           Stop reconstructing context across a dozen tabs. Connect WorkGraph to your
           stack and see the work as it actually moves.
         </p>
-        <Link href={ctaHref} className="landing-cta-primary landing-cta-final">
-          {ctaLabel}
+        <a href="/dashboard" className="landing-cta-primary landing-cta-final">
+          Open WorkGraph
           <span aria-hidden="true">→</span>
-        </Link>
+        </a>
       </section>
 
       <footer className="landing-foot">
@@ -253,9 +248,9 @@ export default async function LandingPage() {
             github.com/pyalwin/workgraph
           </a>{' '}
           ·{' '}
-          <Link href="/privacy">Privacy</Link>{' '}
+          <a href="/privacy">Privacy</a>{' '}
           ·{' '}
-          <Link href="/terms">Terms</Link>
+          <a href="/terms">Terms</a>
         </span>
       </footer>
     </main>

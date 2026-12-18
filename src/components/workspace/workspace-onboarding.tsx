@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useWorkgraphState } from '@/components/workspace/workgraph-state';
 
@@ -64,20 +64,6 @@ export function WorkspaceOnboarding() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const preset = WORKSPACE_PRESETS.find((p) => p.id === selected) ?? WORKSPACE_PRESETS[0];
-
-  // If the user already owns a workspace, skip onboarding.
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/workspaces/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.hasWorkspace) router.replace('/dashboard');
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [router]);
 
   const choosePreset = (presetId: string) => {
     const next = WORKSPACE_PRESETS.find((p) => p.id === presetId) ?? WORKSPACE_PRESETS[0];

@@ -224,7 +224,7 @@ function RowsTable({
                   return (
                     <td key={c.name} style={{ padding: '8px 12px', verticalAlign: 'top' }}>
                       {isFirst && id ? (
-                        <Link
+                        <Link prefetch={false}
                           href={`/tables/${table.id}/${encodeURIComponent(id)}`}
                           style={{ color: 'var(--ink)', textDecoration: 'none', fontWeight: 500 }}
                         >

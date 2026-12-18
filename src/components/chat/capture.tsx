@@ -109,7 +109,7 @@ export function Capture() {
             <span className="capture-panel-title">Workgraph chat</span>
             <div className="capture-panel-actions">
               {threadId && (
-                <Link
+                <Link prefetch={false}
                   href={`/chat?thread=${threadId}`}
                   className="capture-link-btn"
                   onClick={() => setOpen(false)}

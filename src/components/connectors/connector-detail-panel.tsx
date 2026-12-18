@@ -23,6 +23,7 @@ export interface SavedConnectorRow {
   };
   lastError?: string | null;
   lastTestedAt?: string | null;
+  updatedAt?: string;
   lastSyncStartedAt?: string | null;
   lastSyncCompletedAt?: string | null;
   lastSyncStatus?: 'running' | 'success' | 'error' | null;
@@ -88,7 +89,7 @@ export function ConnectorDetailPanel({
     setTestMsg(null);
     setShowAdvanced(false);
     setShowPatFallback(false);
-  }, [source, saved, preset]);
+  }, [source, saved?.config, preset]);
 
   useEffect(() => {
     let cancelled = false;

@@ -85,7 +85,7 @@ export function AgentInstallNudge() {
           Install the WorkGraph Agent to run AI on your machine — no extra usage on your AI provider key.
         </div>
       </div>
-      <Link href="/settings?tab=ai#agent" className="btn btn-primary btn-sm">
+      <Link prefetch={false} href="/settings?tab=ai#agent" className="btn btn-primary btn-sm">
         Set up
       </Link>
       <button

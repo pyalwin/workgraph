@@ -58,13 +58,13 @@ export function NavAuth() {
           </div>
           <div className="nav-avatar-menu-divider" />
           <Popover.Close asChild>
-            <Link href="/settings" className="nav-avatar-menu-item">
+            <Link prefetch={false} href="/settings" className="nav-avatar-menu-item">
               <span>Settings</span>
               <span className="nav-avatar-menu-shortcut">⌘,</span>
             </Link>
           </Popover.Close>
           <Popover.Close asChild>
-            <Link href="/settings?tab=workspaces" className="nav-avatar-menu-item">
+            <Link prefetch={false} href="/settings?tab=workspaces" className="nav-avatar-menu-item">
               <span>Workspaces</span>
             </Link>
           </Popover.Close>

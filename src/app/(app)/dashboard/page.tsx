@@ -1,5 +1,5 @@
 import { withAuth } from '@workos-inc/authkit-nextjs';
-import { ownedWorkspaceId } from '@/lib/active-workspace';
+import { workspaceShell } from '@/lib/workspace-shell';
 import { dashboardSnapshot } from '@/lib/dashboard';
 import { Briefing } from './briefing';
 import { TrackerSection } from './tracker';
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 export default async function DashboardPage() {
   const { user } = await withAuth();
   if (!user) return null;
-  const workspaceId = await ownedWorkspaceId(user.id);
+  const { workspaceId } = await workspaceShell(user.id);
   if (!workspaceId) return null;
   const greeting = user.firstName ?? user.email?.split('@')[0] ?? 'there';
   const {snapshot, activity, tracker} = await dashboardSnapshot(workspaceId, user);

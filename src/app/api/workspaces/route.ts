@@ -1,3 +1,4 @@
+import { workspaceShell } from '@/lib/workspace-shell';
 import { authAliases } from '@/lib/sync/identity';
 import { NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
@@ -10,12 +11,15 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     await ensureSchemaAsync();
     const { user } = await withAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+    if (new URL(req.url).searchParams.get('view') === 'shell') {
+      return NextResponse.json(await workspaceShell(user.id), {headers:{'Cache-Control':'private, no-store'}});
+    }
     const workspaces = await listWorkspaceConfigsForUser(user.id);
     return NextResponse.json({
       workspaces,

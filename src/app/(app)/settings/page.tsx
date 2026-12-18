@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { useSearchParams, usePathname } from 'next/navigation';
 import { useWorkgraphState, type Theme } from '@/components/workspace/workgraph-state';
 import { ConnectorDirectory } from '@/components/connectors/connector-directory';
-import { ConnectorDetailPanel, type SavedConnectorRow } from '@/components/connectors/connector-detail-panel';
+import { useSavedConnectors } from '@/components/connectors/use-saved-connectors';
+import { ConnectorDetailPanel } from '@/components/connectors/connector-detail-panel';
 import { WORKSPACE_PRESETS, type WorkspacePreset } from '@/components/workspace/workspace-onboarding';
 import { optionsForSlot } from '@/lib/connectors/preset-mapping';
 import { SettingsAdvancedSection } from '@/components/settings/settings-advanced-section';
@@ -24,7 +25,6 @@ const TABS: { id: Tab; label: string }[] = [
 
 export default function SettingsPage() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
   const tabParam = (searchParams.get('tab') as Tab) || 'profile';
   const tab: Tab = TABS.some((t) => t.id === tabParam) ? tabParam : 'profile';
@@ -33,7 +33,7 @@ export default function SettingsPage() {
     const sp = new URLSearchParams(searchParams.toString());
     sp.set('tab', next);
     if (next !== 'connectors') sp.delete('source');
-    router.replace(`${pathname}?${sp.toString()}`);
+    window.history.replaceState(null, '', `${pathname}?${sp.toString()}`);
   };
 
   return (
@@ -208,7 +208,6 @@ function ProfileTab() {
 
 function ConnectorsTab() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
   const { activeWorkspace } = useWorkgraphState();
 
@@ -228,43 +227,24 @@ function ConnectorsTab() {
   }, [presetConnectors]);
 
   const selected = searchParams.get('source');
-  const [savedRow, setSavedRow] = useState<SavedConnectorRow | null>(null);
-  const [refreshNonce, setRefreshNonce] = useState(0);
-
-  // When the selected source changes, fetch its full saved row (for the panel).
-  useEffect(() => {
-    if (!selected) { setSavedRow(null); return; }
-    let cancelled = false;
-    fetch(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/connectors`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (cancelled) return;
-        const row = (d.configs || []).find((c: any) => c.source === selected);
-        setSavedRow(row || null);
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [activeWorkspace.id, selected, refreshNonce]);
+  const {saved, refresh:handleChanged} = useSavedConnectors(activeWorkspace.id);
 
   const setSelected = (source: string | null) => {
     const sp = new URLSearchParams(searchParams.toString());
     sp.set('tab', 'connectors');
     if (source) sp.set('source', source);
     else sp.delete('source');
-    router.replace(`${pathname}?${sp.toString()}`);
+    window.history.replaceState(null, '', `${pathname}?${sp.toString()}`);
   };
-
-  const handleChanged = () => setRefreshNonce((n) => n + 1);
 
   return (
     <div className="settings-connectors-grid">
       <div className="settings-connectors-list">
         <ConnectorDirectory
-          workspaceId={activeWorkspace.id}
+          saved={saved}
           suggestedSources={suggestedSources}
           onSelectSource={setSelected}
           selectedSource={selected}
-          refreshNonce={refreshNonce}
         />
         <CrossrefControl workspaceId={activeWorkspace.id} onChanged={handleChanged} />
       </div>
@@ -273,7 +253,8 @@ function ConnectorsTab() {
           <ConnectorDetailPanel
             workspaceId={activeWorkspace.id}
             source={selected}
-            saved={savedRow}
+            key={selected}
+            saved={saved[selected] ?? null}
             onChanged={handleChanged}
             onClose={() => setSelected(null)}
           />

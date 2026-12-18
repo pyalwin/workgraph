@@ -514,7 +514,7 @@ export function AlmanacListClient({ projectKey }: { projectKey: string }) {
 
   return (
     <div className="proj-page">
-      <Link href={`/projects/${projectKey.toLowerCase()}`} className="proj-back">
+      <Link prefetch={false} href={`/projects/${projectKey.toLowerCase()}`} className="proj-back">
         <span className="arrow">←</span> Back to project
       </Link>
 
@@ -596,7 +596,7 @@ export function AlmanacListClient({ projectKey }: { projectKey: string }) {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
           {docs.map((doc) => (
-            <Link
+            <Link prefetch={false}
               key={doc.id}
               href={`/projects/${projectKey.toLowerCase()}/almanac/${doc.id}`}
               style={{

@@ -1,7 +1,6 @@
 'use client';
-import { useWorkspaceEvents } from '@/lib/events/use-workspace-events';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Plus, Settings, Search, X } from 'lucide-react';
 import * as SiIcons from 'react-icons/si';
 import type { IconType } from 'react-icons';
@@ -11,7 +10,7 @@ type SortKey = 'popular' | 'name' | 'recent';
 type Filter = 'all' | 'suggested' | 'installed' | ConnectorCategory;
 
 interface ConnectorDirectoryProps {
-  workspaceId: string;
+  saved: Record<string, SavedConnectorRow>;
   // Source ids that the active workspace's preset suggests, in order. The
   // directory uses these to drive the "Suggested" filter and the popularity
   // ordering when no other filter is active.
@@ -20,24 +19,6 @@ interface ConnectorDirectoryProps {
   onSelectSource: (source: string) => void;
   // Optional: which source's card should render in the "active/selected" state.
   selectedSource?: string | null;
-  // Bump to force a reload of saved connector state (e.g. after install/cleanup).
-  refreshNonce?: number;
-}
-
-interface SavedRow {
-  slot: string;
-  source: string;
-  transport: 'http' | 'stdio';
-  status: 'configured' | 'skipped' | 'error' | 'pending';
-  config: any;
-  lastError?: string | null;
-  updatedAt?: string;
-  lastSyncStartedAt?: string | null;
-  lastSyncCompletedAt?: string | null;
-  lastSyncStatus?: 'running' | 'success' | 'error' | null;
-  lastSyncItems?: number | null;
-  lastSyncError?: string | null;
-  lastSyncLog?: string | null;
 }
 
 const CATEGORY_LABEL: Record<ConnectorCategory, string> = {
@@ -49,11 +30,10 @@ const CATEGORY_LABEL: Record<ConnectorCategory, string> = {
 };
 
 export function ConnectorDirectory({
-  workspaceId,
+  saved,
   suggestedSources = [],
   onSelectSource,
   selectedSource = null,
-  refreshNonce = 0,
 }: ConnectorDirectoryProps) {
   const allPresets = useMemo<ConnectorPreset[]>(() => {
     const seen = new Set<ConnectorPreset>();
@@ -61,29 +41,9 @@ export function ConnectorDirectory({
     return Array.from(seen);
   }, []);
 
-  const [saved, setSaved] = useState<Record<string, SavedRow>>({});
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>(suggestedSources.length > 0 ? 'suggested' : 'all');
   const [sort, setSort] = useState<SortKey>('popular');
-
-  const loadSaved = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/connectors`);
-      const data = await res.json();
-      if (!data.ok) return;
-      const next: Record<string, SavedRow> = {};
-      for (const c of data.configs as SavedRow[]) next[c.source] = c;
-      setSaved(next);
-    } catch {
-      // non-fatal
-    }
-  }, [workspaceId]);
-
-  useEffect(() => {
-    loadSaved();
-  }, [loadSaved, refreshNonce]);
-
-  useWorkspaceEvents(['connector.changed'], loadSaved);
 
   const suggestedSet = useMemo(() => new Set(suggestedSources), [suggestedSources]);
 
@@ -220,7 +180,7 @@ export function ConnectorDirectory({
 interface ConnectorCardProps {
   preset: ConnectorPreset;
   suggested: boolean;
-  saved: SavedRow | null;
+  saved: SavedConnectorRow | null;
   active?: boolean;
   onClick: () => void;
 }

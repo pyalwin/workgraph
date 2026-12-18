@@ -21,7 +21,7 @@ export function WorkspaceModuleGuard({
         <div className="empty-copy">
           Switch workspaces from the top bar, or enable this module from Settings.
         </div>
-        <Link className="btn btn-primary" href="/settings">
+        <Link prefetch={false} className="btn btn-primary" href="/settings">
           Open Settings
         </Link>
       </section>

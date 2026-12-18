@@ -147,7 +147,7 @@ export function CustomTableDetail({
     return (
       <div className="page" style={{ padding: '20px 24px' }}>
         <div style={{ color: 'var(--red, #c53030)', fontSize: 13 }}>{error ?? 'Not found'}</div>
-        <Link href={`/tables/${table.id}`} style={{ fontSize: 13 }}>
+        <Link prefetch={false} href={`/tables/${table.id}`} style={{ fontSize: 13 }}>
           ← Back to {table.label}
         </Link>
       </div>
@@ -164,7 +164,7 @@ export function CustomTableDetail({
   return (
     <div className="page" style={{ padding: '20px 24px' }}>
       <div style={{ marginBottom: 12 }}>
-        <Link href={`/tables/${table.id}`} style={{ fontSize: 13, color: 'var(--ink-4)' }}>
+        <Link prefetch={false} href={`/tables/${table.id}`} style={{ fontSize: 13, color: 'var(--ink-4)' }}>
           ← {table.label}
         </Link>
       </div>

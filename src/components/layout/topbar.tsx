@@ -5,7 +5,7 @@ import { useWorkgraphState } from '@/components/workspace/workgraph-state';
 import { NavAuth } from '@/components/layout/nav-auth';
 
 const fallbackMenu = [
-  { id: 'overview', label: 'Overview', href: '/', module: 'overview' },
+  { id: 'overview', label: 'Overview', href: '/dashboard', module: 'overview' },
   { id: 'chat', label: 'Chat', href: '/chat', module: 'chat' },
 ];
 
@@ -22,7 +22,7 @@ export function Topbar() {
   return (
     <header className="topbar">
       <div style={{ display: 'flex', alignItems: 'center' }}>
-        <Link href="/dashboard" className="brand">
+        <Link prefetch={false} href="/dashboard" className="brand">
           <span className="brand-mark">W</span>
           <span className="brand-name">WorkGraph</span>
         </Link>
@@ -30,7 +30,7 @@ export function Topbar() {
           {navItems.filter((item) => !item.module || modules[item.module] !== false).map((item) => {
             const active = item.href === '/dashboard' ? pathname === '/dashboard' : pathname.startsWith(item.href);
             return (
-              <Link key={item.href} href={item.href} className={active ? 'active' : ''}>
+              <Link prefetch={false} key={item.href} href={item.href} className={active ? 'active' : ''}>
                 {item.label}
               </Link>
             );
