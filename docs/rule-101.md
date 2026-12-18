@@ -132,3 +132,7 @@ Run `npx tsx scripts/benchmark-ingest.ts` on Node 24. The disposable fixture use
 | Identical replay | 6,999 | 37 | 3,000 | 0 | 1,153 | 36 |
 
 Run `npx tsx --test scripts/test-ingest.ts` for duplicate and stale deliveries, overlapping source IDs, a forced rollback of both ingestion and enrichment, owner-only assignment and indexed endpoint lookups. Stage with representative payload sizes and a real libSQL connection to verify transport limits and transaction behavior.
+
+### Explicit entity extraction
+
+The legacy command-line extractor defaults to the default workspace. It selects candidates by workspace and creation time with an indexed check for existing mentions. Even a forced run stays inside the selected workspace. It reads at most 8,000 body characters, loads that workspace's mapping and saves aliases, tags and mentions in one transaction per item. The adapter verifies input and ownership again before writing. Replaying the same mentions changes zero rows, including when offsets are absent. A forced run can still spend model tokens. Keep the legacy full processing script confined to isolated single-tenant data because other phases still perform global maintenance.

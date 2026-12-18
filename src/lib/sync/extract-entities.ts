@@ -22,9 +22,9 @@
 import { generateObject } from 'ai';
 import { z } from 'zod';
 import { ensureSchemaAsync } from '../db/init-schema-async';
-import { getLibsqlDb } from '../db/libsql';
+import { entityStore } from '../db/stores';
 import { getModel } from '../ai';
-import { getWorkspaceConfigCached, type OntologyEntityType } from '../workspace-config';
+import { getWorkspaceConfig, type WorkspaceConfig, type OntologyEntityType } from '../workspace-config';
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
@@ -78,9 +78,8 @@ Guidelines:
 Return all entities in a single object with shape { entities: [...] }. Allowed entity_type values: ${entityTypes.map((t) => t.id).join(', ')}.`;
 }
 
-async function extractFromText(text: string): Promise<ExtractedEntity[]> {
+async function extractFromText(text: string, config: WorkspaceConfig): Promise<ExtractedEntity[]> {
   if (!text || text.trim().length === 0) return [];
-  const config = getWorkspaceConfigCached();
   const entityTypes = config.ontology.entityTypes;
   const allowed = new Set(entityTypes.map((t) => t.id));
 
@@ -112,9 +111,9 @@ async function extractFromText(text: string): Promise<ExtractedEntity[]> {
   }
 }
 
-function normalizeCanonical(canonical: string, type: EntityType): string {
+function normalizeCanonical(canonical: string, type: EntityType, config: WorkspaceConfig): string {
   let s = canonical.trim();
-  const typeConfig = getWorkspaceConfigCached().ontology.entityTypes.find((t) => t.id === type);
+  const typeConfig = config.ontology.entityTypes.find((t) => t.id === type);
   if (typeConfig?.normalization === 'upper') return s.toUpperCase();
   if (typeConfig?.normalization === 'lower') return s.toLowerCase();
   if (typeConfig?.normalization === 'title') {
@@ -125,78 +124,6 @@ function normalizeCanonical(canonical: string, type: EntityType): string {
   if (type === 'slack_channel') return s.startsWith('#') ? s.toLowerCase() : `#${s.toLowerCase()}`;
   if (type === 'repo') return s.toLowerCase();
   return s;
-}
-
-function entityKey(workspaceId: string, canonical: string, type: EntityType): string {
-  const normalized = normalizeCanonical(canonical, type);
-  const slug = normalized.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-  // Workspace-prefix the id so two workspaces with the same canonical
-  // (entity_type, canonical_form) don't collide on the legacy unique index.
-  return `${workspaceId}:${type}:${slug}`;
-}
-
-async function upsertEntity(workspaceId: string, canonical: string, type: EntityType, surface: string): Promise<string> {
-  const db = getLibsqlDb();
-  const id = entityKey(workspaceId, canonical, type);
-  const normalized = normalizeCanonical(canonical, type);
-
-  const existing = await db
-    .prepare('SELECT id, aliases FROM entities WHERE id = ?')
-    .get<{ id: string; aliases: string }>(id);
-
-  if (!existing) {
-    try {
-      await db
-        .prepare(
-          `INSERT INTO entities (id, canonical_form, entity_type, aliases, workspace_id)
-           VALUES (?, ?, ?, ?, ?)`,
-        )
-        .run(id, normalized, type, JSON.stringify([surface]), workspaceId);
-      return id;
-    } catch {
-      // UNIQUE(canonical_form, entity_type) collision with another workspace.
-      // Fall back to legacy non-prefixed id and stamp workspace_id.
-      const legacyId = `${type}:${normalized.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')}`;
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO entities (id, canonical_form, entity_type, aliases, workspace_id)
-           VALUES (?, ?, ?, ?, ?)`,
-        )
-        .run(legacyId, normalized, type, JSON.stringify([surface]), workspaceId);
-      return legacyId;
-    }
-  }
-
-  // Merge surface_form into aliases if new
-  try {
-    const aliases: string[] = JSON.parse(existing.aliases || '[]');
-    if (!aliases.includes(surface)) {
-      aliases.push(surface);
-      await db
-        .prepare('UPDATE entities SET aliases = ?, updated_at = datetime(\'now\') WHERE id = ?')
-        .run(JSON.stringify(aliases), id);
-    }
-  } catch { /* ignore parse errors */ }
-
-  return id;
-}
-
-async function recordMention(
-  itemId: string,
-  entityId: string,
-  surface: string,
-  startOffset?: number,
-  endOffset?: number,
-  confidence: number = 1.0,
-): Promise<void> {
-  const db = getLibsqlDb();
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO entity_mentions
-         (item_id, entity_id, surface_form, start_offset, end_offset, confidence)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    )
-    .run(itemId, entityId, surface, startOffset ?? null, endOffset ?? null, confidence);
 }
 
 function safeParseMetadata(metadata: string | null): Record<string, any> {
@@ -235,8 +162,7 @@ function extractStructuredMetadataEntities(item: {
   source: string;
   author: string | null;
   metadata: string | null;
-}): ExtractedEntity[] {
-  const config = getWorkspaceConfigCached();
+}, config: WorkspaceConfig): ExtractedEntity[] {
   const mapping = config.sourceMappings[item.source] ?? {};
   const metadata = safeParseMetadata(item.metadata);
   const entities: ExtractedEntity[] = [];
@@ -265,76 +191,24 @@ function extractStructuredMetadataEntities(item: {
   });
 }
 
-/**
- * Legacy-compatible dual-write: also populate item_tags with category='entity'
- * so the existing crossref.scoreEntities and link-detection paths keep working
- * without modification. Tag id and name are BOTH type-prefixed so the
- * UNIQUE(name, category) constraint on `tags` does not collide when the same
- * canonical string is used under different entity types (e.g. "Claude" as
- * person vs technology).
- *
- * Wrapped in try/catch: a broken dual-write must never poison the per-item
- * extraction — the new entity_mentions row is the source of truth.
- */
-async function writeLegacyEntityTag(workspaceId: string, itemId: string, entityId: string, canonical: string, type: EntityType): Promise<void> {
-  void entityId;
-  try {
-    const db = getLibsqlDb();
-    const slug = canonical.toLowerCase().trim().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-    const tagName = `${type}:${canonical.toLowerCase().trim()}`;
-    const tagId = `${workspaceId}:entity:${type}:${slug}`;
-
-    const existingTag = await db.prepare('SELECT id FROM tags WHERE id = ?').get(tagId);
-    if (!existingTag) {
-      try {
-        await db
-          .prepare(`INSERT INTO tags (id, name, category, workspace_id) VALUES (?, ?, 'entity', ?)`)
-          .run(tagId, tagName, workspaceId);
-      } catch { /* unique constraint race / collision — fine, tag row exists */ }
-    }
-    // Verify the tag actually exists before FK-dependent insert
-    const tagExists = await db.prepare('SELECT 1 FROM tags WHERE id = ?').get(tagId);
-    if (tagExists) {
-      await db
-        .prepare('INSERT OR IGNORE INTO item_tags (item_id, tag_id, confidence) VALUES (?, ?, 1.0)')
-        .run(itemId, tagId);
-    }
-  } catch {
-    // Legacy dual-write is best-effort — entity_mentions carries the real data
-  }
-}
-
 export async function extractEntitiesForItem(workspaceId: string, itemId: string): Promise<number> {
-  const db = getLibsqlDb();
-  const item = await db
-    .prepare('SELECT id, source, title, body, author, metadata FROM work_items WHERE id = ?')
-    .get<{ id: string; source: string; title: string; body: string | null; author: string | null; metadata: string | null }>(itemId);
+  await ensureInit();
+  const item = await entityStore.input(workspaceId, itemId);
   if (!item) return 0;
-
+  const config = await getWorkspaceConfig(workspaceId);
   const text = [item.title, item.body].filter(Boolean).join('\n\n');
-  const structuredEntities = extractStructuredMetadataEntities(item);
-  if (!text.trim() && structuredEntities.length === 0) return 0;
-
-  const textEntities = text.trim() ? await extractFromText(text) : [];
-  const entities = [...structuredEntities, ...textEntities];
-  if (entities.length === 0) return 0;
-
-  let stored = 0;
-  for (const e of entities) {
-    const entityId = await upsertEntity(workspaceId, e.canonical_form, e.entity_type, e.surface_form);
-    await recordMention(
-      item.id,
-      entityId,
-      e.surface_form,
-      e.start_offset,
-      e.end_offset,
-      e.confidence ?? 1.0,
-    );
-    await writeLegacyEntityTag(workspaceId, item.id, entityId, e.canonical_form, e.entity_type);
-    stored++;
-  }
-
-  return stored;
+  const structured = extractStructuredMetadataEntities(item, config);
+  const extracted = text.trim() ? await extractFromText(text, config) : [];
+  const mentions = [...structured, ...extracted].map(e => ({
+    type: e.entity_type,
+    canonical: normalizeCanonical(e.canonical_form, e.entity_type, config),
+    surface: e.surface_form,
+    tag: `${e.entity_type}:${e.canonical_form.toLowerCase().trim()}`,
+    start: e.start_offset,
+    end: e.end_offset,
+    confidence: e.confidence ?? 1,
+  })).filter(m => m.canonical && m.surface);
+  return entityStore.save(workspaceId, item, mentions);
 }
 
 export async function extractAllEntities(options: {
@@ -344,23 +218,10 @@ export async function extractAllEntities(options: {
   concurrency?: number;
 } = {}): Promise<{ processed: number; mentions: number; failed: number }> {
   await ensureInit();
-  const db = getLibsqlDb();
-  // Default to 'default' for legacy CLI scripts that don't carry workspace
-  // context. Inngest paths thread the explicit workspace through.
   const workspaceId = options.workspaceId ?? 'default';
-
-  const limit = options.limit ?? 2000;
-  const concurrency = options.concurrency ?? 4;
-
-  // Items with a body and no entity mentions yet (unless force)
-  const whereClause = options.force
-    ? 'WHERE body IS NOT NULL AND length(body) > 0'
-    : `WHERE body IS NOT NULL AND length(body) > 0
-       AND id NOT IN (SELECT DISTINCT item_id FROM entity_mentions)`;
-
-  const items = await db
-    .prepare(`SELECT id FROM work_items ${whereClause} ORDER BY created_at DESC LIMIT ?`)
-    .all<{ id: string }>(limit);
+  const limit = Math.min(2000, Math.max(0, Math.floor(options.limit ?? 2000)));
+  const concurrency = Math.min(4, Math.max(1, Math.floor(options.concurrency ?? 4)));
+  const items = await entityStore.candidates(workspaceId, limit, !!options.force);
 
   console.log(`  ${items.length} items to extract entities from (concurrency: ${concurrency})`);
   if (items.length === 0) return { processed: 0, mentions: 0, failed: 0 };
