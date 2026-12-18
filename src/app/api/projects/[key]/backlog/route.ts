@@ -1,6 +1,6 @@
+import {ownedWorkspaceId} from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
 import {
   createBacklogItem,
   isBacklogKind,
@@ -18,7 +18,8 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
 
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
 
   const stateParam = req.nextUrl.searchParams.get('state');
   const kindParam = req.nextUrl.searchParams.get('kind');
@@ -56,7 +57,8 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
 
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
 
   try {
     const item = await createBacklogItem({

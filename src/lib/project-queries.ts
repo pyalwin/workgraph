@@ -1,7 +1,7 @@
 import { ensureSchemaAsync } from './db/init-schema-async';
 import { getLibsqlDb } from './db/libsql';
-import { buildProjectItemFilter } from './project-connectors';
-import { resolveAlmanacWorkspaceId } from './almanac/workspace-resolver';
+import { projectItemFilters } from './project-connectors';
+import {projectStore} from './db/stores';
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
@@ -173,7 +173,7 @@ function periodToDays(period: string): number | null {
   }
 }
 
-async function periodRange(period: string): Promise<{ start: string; end: string; priorStart: string }> {
+async function periodRange(workspaceId:string,period: string): Promise<{ start: string; end: string; priorStart: string }> {
   const now = new Date();
   const end = now.toISOString().slice(0, 10);
   const days = periodToDays(period);
@@ -181,8 +181,8 @@ async function periodRange(period: string): Promise<{ start: string; end: string
   if (!days) {
     const db = getLibsqlDb();
     const row = await db
-      .prepare("SELECT MIN(created_at) as m FROM work_items WHERE source = 'jira'")
-      .get<{ m: string }>();
+      .prepare("SELECT MIN(created_at) as m FROM work_items WHERE workspace_id=?")
+      .get<{ m: string }>(workspaceId);
     const minDate = row?.m?.slice(0, 10) || end;
     return { start: minDate, end, priorStart: minDate };
   }
@@ -198,9 +198,9 @@ async function periodRange(period: string): Promise<{ start: string; end: string
 function computeHealthStatus(signals: ProjectSignals): 'healthy' | 'needs_attention' | 'at_risk' {
   const velocityDeclining = signals.velocity_delta_pct < -20;
   const staleHigh = signals.stale_pct > 20;
-  const noPRs = signals.pr_cadence_per_week === 0;
+  // Projects without a code repository can still be on track.
 
-  if (velocityDeclining || staleHigh || noPRs) return 'at_risk';
+  if (velocityDeclining || staleHigh) return 'at_risk';
 
   const velocityFlat = Math.abs(signals.velocity_delta_pct) <= 5 && signals.velocity_prior > 0;
   const staleMed = signals.stale_pct >= 10 && signals.stale_pct <= 20;
@@ -213,25 +213,25 @@ function computeHealthStatus(signals: ProjectSignals): 'healthy' | 'needs_attent
 
 // --- Main Queries ---
 
-export async function getProjectDetail(projectKey: string, period: string): Promise<ProjectDetail> {
+export async function getProjectDetail(workspaceId:string,projectKey: string, period: string): Promise<ProjectDetail> {
   await ensureInit();
   const db = getLibsqlDb();
-  const { start, end, priorStart } = await periodRange(period);
+  const { start, end, priorStart } = await periodRange(workspaceId,period);
   const endTs = end + 'T23:59:59';
   const startTs = start + 'T00:00:00';
   const priorStartTs = priorStart + 'T00:00:00';
 
-  const name = PROJECT_NAMES[projectKey] || projectKey;
+  const summaryRow = await projectStore.content(workspaceId,projectKey);
+  const name = summaryRow?.name || PROJECT_NAMES[projectKey] || projectKey;
   const inPeriod = (ts: string | null | undefined) =>
     !!ts && ts >= startTs && ts <= endTs;
 
   // Resolve the project's connector bindings into a SQL filter once. Used
   // for every "items in this project" query below — covers JIRA, GitHub,
   // and any future kinds via project_connectors.
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
-  const itemFilter = await buildProjectItemFilter(workspaceId, projectKey);
-  const itemFilterW = await buildProjectItemFilter(workspaceId, projectKey, 'w');
-  const itemFilterWi = await buildProjectItemFilter(workspaceId, projectKey, 'wi');
+  const byAlias = await projectItemFilters(workspaceId, projectKey);
+  const itemFilter = byAlias();
+  const itemFilterW = byAlias('w');
 
   // --- Tickets ---
   // Pull gap_analysis status alongside the ticket fields so the list view can
@@ -240,7 +240,7 @@ export async function getProjectDetail(projectKey: string, period: string): Prom
   // whole shipped/missing arrays here (the drawer fetches the full object).
   const allTicketsRows = await db.prepare(`
     SELECT id, source_id, title, status, created_at, updated_at, url,
-           json_extract(gap_analysis, '$.status') AS gap_status_raw
+           CASE WHEN json_valid(gap_analysis) THEN json_extract(gap_analysis, '$.status') END AS gap_status_raw
     FROM work_items
     WHERE ${itemFilter.sql}
     ORDER BY updated_at DESC, created_at DESC
@@ -478,11 +478,6 @@ export async function getProjectDetail(projectKey: string, period: string): Prom
       closed: r.closed,
     }));
 
-  // --- Summary ---
-  const summaryRow = await db
-    .prepare('SELECT recap, summary_generated_at FROM project_summaries WHERE project_key = ?')
-    .get<{ recap: string | null; summary_generated_at: string | null }>(projectKey);
-
   const signals: ProjectSignals = {
     completion_pct: completionPct,
     completion_done: completionDone,
@@ -521,103 +516,20 @@ export async function getProjectDetail(projectKey: string, period: string): Prom
   };
 }
 
-export async function getProjectSummaryCards(period: string): Promise<ProjectSummaryCard[]> {
+export async function getProjectSummaryCards(workspaceId:string,period: string): Promise<ProjectSummaryCard[]> {
   await ensureInit();
-  const db = getLibsqlDb();
-  const { start, end, priorStart } = await periodRange(period);
-  const startTs = start + 'T00:00:00';
-  const endTs = end + 'T23:59:59';
-  const priorStartTs = priorStart + 'T00:00:00';
-
-  // Source of truth for "what projects exist" is project_summaries (created
-  // manually, via JIRA sync, or via connector-attach). Union with JIRA project
-  // keys observed in work_items so legacy installs without project_summaries
-  // rows for a JIRA project still show a card.
-  const summaryRows = await db
-    .prepare(`SELECT project_key, name FROM project_summaries`)
-    .all<{ project_key: string; name: string | null }>();
-  const observedJiraKeys = await db
-    .prepare(
-      `SELECT DISTINCT json_extract(metadata, '$.project') as key
-       FROM work_items WHERE source = 'jira'`,
-    )
-    .all<{ key: string | null }>();
-
-  const projectMap = new Map<string, string>();
-  for (const r of summaryRows) {
-    projectMap.set(r.project_key, r.name || r.project_key);
-  }
-  for (const r of observedJiraKeys) {
-    if (r.key && !projectMap.has(r.key)) {
-      projectMap.set(r.key, PROJECT_NAMES[r.key] || r.key);
-    }
-  }
-  const projectKeys = Array.from(projectMap.entries()).map(([key, name]) => ({ key, name }));
-
-  // Resolve workspace once — single-tenant installs share one workspace, and
-  // the resolver falls back to it. For multi-tenant we'd need to scope
-  // project_summaries by workspace; out of scope here.
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKeys[0]?.key || '');
-
-  const cards: ProjectSummaryCard[] = [];
-
-  for (const { key, name: rawName } of projectKeys) {
+  const {start,end,priorStart}=await periodRange(workspaceId,period);
+  const rows=await projectStore.cards(workspaceId,start+'T00:00:00',end+'T23:59:59',priorStart+'T00:00:00');
+  const cards: ProjectSummaryCard[]=[];
+  for (const row of rows) {
+    const {key,total,done,velocity,previous:velocityPrior,stale,prCount}=row;
     if (!key) continue;
-    const name = PROJECT_NAMES[key] || rawName;
-
-    const cardFilter = await buildProjectItemFilter(workspaceId, key);
-    const cardFilterW = await buildProjectItemFilter(workspaceId, key, 'w');
-
-    const allTickets = await db.prepare(`
-      SELECT status, updated_at, created_at FROM work_items
-      WHERE ${cardFilter.sql}
-    `).all<{ status: string; updated_at: string | null; created_at: string }>(...cardFilter.params);
-
-    // PR count for this project, derived from issue_trails joined to its
-    // bound work_items.
-    const prCountRow = await db
-      .prepare(
-        `SELECT COUNT(DISTINCT t.pr_ref) AS n
-         FROM issue_trails t
-         JOIN work_items w ON w.id = t.issue_item_id
-         WHERE ${cardFilterW.sql}
-           AND t.match_status IN ('matched', 'ai_matched')`,
-      )
-      .get<{ n: number }>(...cardFilterW.params);
-    const prCount = prCountRow?.n ?? 0;
-
-    const total = allTickets.length;
-    const done = allTickets.filter(t => ['done', 'closed', 'resolved'].includes(t.status)).length;
-    const open = allTickets.filter(t => !['done', 'closed', 'resolved'].includes(t.status));
-    const completionPct = total > 0 ? Math.round(done / total * 100) : 0;
-
-    const velocity = allTickets.filter(t =>
-      ['done', 'closed', 'resolved'].includes(t.status) &&
-      t.updated_at && t.updated_at >= startTs && t.updated_at <= endTs
-    ).length;
-
-    const velocityPrior = allTickets.filter(t =>
-      ['done', 'closed', 'resolved'].includes(t.status) &&
-      t.updated_at && t.updated_at >= priorStartTs && t.updated_at < startTs
-    ).length;
-
-    const velocityDeltaPct = velocityPrior > 0
-      ? Math.round(((velocity - velocityPrior) / velocityPrior) * 100)
-      : velocity > 0 ? 100 : 0;
-
-    const now = new Date();
-    const stale = open.filter(t => {
-      const lastUpdate = new Date(t.updated_at || t.created_at);
-      return (now.getTime() - lastUpdate.getTime()) / 86400000 >= 14;
-    }).length;
-
-    const stalePct = open.length > 0 ? stale / open.length * 100 : 0;
-
-    // Summary
-    const summaryRow = await db
-      .prepare('SELECT recap FROM project_summaries WHERE project_key = ?')
-      .get<{ recap: string | null }>(key);
-    const snippet = summaryRow?.recap?.split(/[.!]\s/)[0] || null;
+    const name=row.name || PROJECT_NAMES[key] || key;
+    const openCount=total-done;
+    const completionPct=total ? Math.round(done/total*100) : 0;
+    const velocityDeltaPct=velocityPrior ? Math.round((velocity-velocityPrior)/velocityPrior*100) : velocity?100:0;
+    const stalePct=openCount ? stale/openCount*100 : 0;
+    const snippet=row.recap?.split(/[.!]\s/)[0] || null;
 
     // Health
     const signals: ProjectSignals = {
@@ -637,7 +549,7 @@ export async function getProjectSummaryCards(period: string): Promise<ProjectSum
       completion_total: total,
       velocity,
       velocity_delta_pct: velocityDeltaPct,
-      open_count: open.length,
+      open_count: openCount,
       stale_count: stale,
       pr_count: prCount,
     });

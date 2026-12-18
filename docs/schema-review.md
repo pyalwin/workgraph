@@ -38,3 +38,26 @@ Settings requests a batch of up to ten pending items. A single row per workspace
 The upgrade adds an empty table without copying historical data. Check 006 to 007 parity and the primary-key query plan with the schema test. Prepare staging from a restored copy before switching workers. Drain pending runs before reverting application code. Keep the table on rollback and reconcile any newly enriched records before retrying. A workspace deletion removes its run.
 
 In a disposable in-memory libSQL database, the empty table added 4,096 bytes. With 10,000 synthetic owners and one run per owner containing ten UUIDs, the table added about 530 bytes per owner including page overhead. A single bulk insert took 70 ms and a bulk completion update took 15 ms in that run. These timings exclude network, queuing, candidate selection and AI. The integration test simulates twelve concurrent submissions, verifies a single claim and checks that an empty submission changes no rows. Run `npx tsx --test scripts/test-manual-sync.ts scripts/test-schema.ts` before rollout.
+
+## 008-workspace-projects
+
+Project creation, connector changes and generation events use the authenticated or event-bound workspace and project key. The composite primary key serves exact lookups and workspace lists. The default rowid table has one unique index for (workspace_id, project_key). No secondary index is needed. Both keys and the project name are required. Recap, README, timestamps for generated text and creation source can be absent. Workspace deletion cascades. Project deletion removes scoped dependencies atomically and retains imported tickets. Check the primary key plan and the previous release upgrade with the schema suite.
+
+The new registry starts empty. The unversioned upgrade also stops inferring Jira bindings from the first configured workspace. Audit existing pc_jira_ bindings for provenance before launch. Legacy project_summaries has no tenant identifier. Leave those rows in place and import only records with independently verified ownership, including recap and README provenance. Bindings and Jira metadata can identify projects within the workspace without transferring historical text. Back up and restore staging, reconcile counts, and drain old generation events before switching. Events without workspace IDs are ignored. To roll back, pause generation, preserve new registry rows and restore a verified copy under access controls. Never switch hosted traffic back to globally keyed queries.
+
+### Project storage and plans
+
+Run `node scripts/benchmark-projects.mjs` with Node 24. The disposable in-memory libSQL fixture inserts ten projects each for 1,000 owners in one statement. The table below shows incremental bytes over the workspace database and bulk write time in a single run. Timings exclude network and contention.
+
+| README bytes | Standard table bytes | Standard bulk ms | WITHOUT ROWID bytes | WITHOUT ROWID bulk ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 847,872 | 15 | 663,552 | 15 |
+| 1,500 | 20,742,144 | 30 | 46,645,248 | 71 |
+| 4,096 | 46,309,376 | 209 | 46,645,248 | 97 |
+| 6,000 | 61,702,144 | 293 | 87,605,248 | 433 |
+
+The standard table costs an extra 4 KiB when empty. It avoids substantial overflow page overhead for the 1,500 and 6,000 byte documents. Write speed depends on payload size. Repeat with representative documents and tenant skew before production. PostgreSQL can implement ProjectStore with the same composite key, a typed array for changed references and its own transaction and JSON logic.
+
+`scripts/test-schema.ts` checks the indexed lookup for one workspace and project key. `scripts/test-projects.ts` explains the exact card query. The plan searches workspace-owned items, probes `idx_project_connectors_ref` for bindings and uses `idx_issue_trails_issue` for linked code changes. One 30-day list read returns aggregates for all visible projects. Per-owner work still scales with matching item count. The larger retained history should stay outside this path. Rehearse deletion and rollback with duplicate keys before release.
+
+Rule 102 also covers index removals. When removing an explicit index, name it in a new review entry, record the replacement query plan, measure the workload and describe rollback. CI checks the name in the review diff. Reviewers verify the cost and rollback evidence.

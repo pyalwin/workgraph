@@ -16,8 +16,8 @@ import { z } from 'zod';
 import { ensureSchemaAsync } from '../db/init-schema-async';
 import { getLibsqlDb } from '../db/libsql';
 import { getModel } from '../ai';
-import { buildProjectItemFilter } from '../project-connectors';
-import { resolveAlmanacWorkspaceId } from '../almanac/workspace-resolver';
+import { projectItemFilters } from '../project-connectors';
+import { projectStore } from '../db/stores';
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
@@ -64,26 +64,24 @@ interface ProjectContext {
   recentDecisions: string[];
 }
 
-async function gatherContext(projectKey: string): Promise<ProjectContext | null> {
+async function gatherContext(workspaceId: string, projectKey: string): Promise<ProjectContext | null> {
   const db = getLibsqlDb();
 
   // Project name: prefer the synthetic JIRA hub (legacy), fall back to
-  // project_summaries (manual / connector-attach origin).
+  // workspace_projects (manual / connector-attach origin).
   const jiraHub = await db
     .prepare(
       `SELECT title FROM work_items
-       WHERE source = 'jira' AND source_id = ?`,
+       WHERE workspace_id=? AND source='jira' AND source_id = ?`,
     )
-    .get<{ title: string }>(`project:${projectKey}`);
-  const summaryRow = await db
-    .prepare(`SELECT name FROM project_summaries WHERE project_key = ?`)
-    .get<{ name: string }>(projectKey);
-  const projectName = jiraHub?.title ?? summaryRow?.name ?? null;
+    .get<{ title: string }>(workspaceId, `project:${projectKey}`);
+  const summaryRow = await projectStore.get(workspaceId, projectKey);
+  const projectName = jiraHub?.title ?? summaryRow?.name ?? projectKey;
   if (!projectName) return null;
 
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
-  const filter = await buildProjectItemFilter(workspaceId, projectKey);
-  const filterWi = await buildProjectItemFilter(workspaceId, projectKey, 'wi');
+  const byAlias = await projectItemFilters(workspaceId, projectKey);
+  const filter = byAlias();
+  const filterWi = byAlias('wi');
 
   const counts = await db
     .prepare(
@@ -150,37 +148,35 @@ async function gatherContext(projectKey: string): Promise<ProjectContext | null>
  * with source='manual'. Either way, action_items.source_item_id has a stable
  * anchor.
  */
-async function ensureProjectHub(projectKey: string): Promise<string | null> {
+async function ensureProjectHub(workspaceId: string, projectKey: string): Promise<string | null> {
   const db = getLibsqlDb();
   const sourceId = `project:${projectKey}`;
 
   // Prefer the existing JIRA hub when present (legacy).
   const jiraHub = await db
-    .prepare(`SELECT id FROM work_items WHERE source='jira' AND source_id = ?`)
-    .get<{ id: string }>(sourceId);
+    .prepare(`SELECT id FROM work_items WHERE workspace_id=? AND source='jira' AND source_id = ?`)
+    .get<{ id: string }>(workspaceId, sourceId);
   if (jiraHub) return jiraHub.id;
 
   // Otherwise look for a manual hub.
   const manualHub = await db
-    .prepare(`SELECT id FROM work_items WHERE source='manual' AND source_id = ?`)
-    .get<{ id: string }>(sourceId);
+    .prepare(`SELECT id FROM work_items WHERE workspace_id=? AND source='manual' AND source_id = ?`)
+    .get<{ id: string }>(workspaceId, sourceId);
   if (manualHub) return manualHub.id;
 
-  // Create one. Use the project name from project_summaries.
-  const summary = await db
-    .prepare(`SELECT name FROM project_summaries WHERE project_key = ?`)
-    .get<{ name: string }>(projectKey);
+  // Create one. Use the project name from workspace_projects.
+  const summary = await projectStore.get(workspaceId, projectKey);
   if (!summary) return null;
 
   const id = uuid();
   await db
     .prepare(
       `INSERT INTO work_items
-       (id, source, source_id, item_type, title, status, created_at, metadata)
-       VALUES (?, 'manual', ?, 'project_hub', ?, 'active', datetime('now'),
+       (id, workspace_id, source, source_id, item_type, title, status, created_at, metadata)
+       VALUES (?, ?, 'manual', ?, 'project_hub', ?, 'active', datetime('now'),
                json_object('project', ?, 'entity_key', ?))`,
     )
-    .run(id, sourceId, summary.name, projectKey, projectKey);
+    .run(id, workspaceId, sourceId, summary.name, projectKey, projectKey);
   return id;
 }
 
@@ -216,10 +212,9 @@ ${ctx.recentDecisions.length > 0
   return { system, user };
 }
 
-async function persist(projectKey: string, hubId: string, items: ProjectActions['action_items']): Promise<void> {
+async function persist(workspaceId: string, projectKey: string, hubId: string, items: ProjectActions['action_items']): Promise<void> {
   const db = getLibsqlDb();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
-  const filterWi = await buildProjectItemFilter(workspaceId, projectKey, 'wi');
+  const filterWi = (await projectItemFilters(workspaceId, projectKey))('wi');
 
   // Replace AI-generated open items for this project hub. Keep user-edited
   // items (any non-null user_priority) and items in non-open states.
@@ -262,15 +257,16 @@ async function persist(projectKey: string, hubId: string, items: ProjectActions[
 }
 
 export async function generateProjectActionItems(
+  workspaceId: string,
   projectKey: string,
 ): Promise<{ ok: true; count: number } | { ok: false; reason: string }> {
   await ensureInit();
 
-  const ctx = await gatherContext(projectKey);
+  const ctx = await gatherContext(workspaceId, projectKey);
   if (!ctx) return { ok: false, reason: 'project hub not found' };
   if (ctx.ticketLines.length === 0) return { ok: false, reason: 'no tickets in project' };
 
-  const hubId = await ensureProjectHub(projectKey);
+  const hubId = await ensureProjectHub(workspaceId, projectKey);
   if (!hubId) return { ok: false, reason: 'project hub row missing' };
   const hub = { id: hubId };
 
@@ -278,7 +274,9 @@ export async function generateProjectActionItems(
   let result: ProjectActions;
   try {
     const { object } = await generateObject({
-      model: getModel('extract'),
+      model: getModel('extract', workspaceId),
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(45_000),
       maxOutputTokens: 1500,
       system,
       schema: ProjectActionItemsSchema,
@@ -289,6 +287,6 @@ export async function generateProjectActionItems(
     return { ok: false, reason: (err as Error).message };
   }
 
-  await persist(projectKey, hub.id, result.action_items);
+  await persist(workspaceId, projectKey, hub.id, result.action_items);
   return { ok: true, count: result.action_items.length };
 }

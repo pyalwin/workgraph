@@ -1,15 +1,12 @@
 /**
  * Project backlog — AI-suggested + user-managed todos and feature ideas.
  *
- * Stable id (sha1 of `project_key|kind|normalized_title`) makes regen
- * idempotent: `INSERT OR IGNORE` on a re-ingested item is a no-op, so the
- * user's edits/state never get clobbered. The first occurrence of a given
- * (project, kind, title) wins; subsequent ingests of the same item update
- * only the description/evidence (so the LLM can refine its rationale)
- * without touching state.
+ * Repeated imports may refine descriptions and evidence. Keep the original
+ * state and title. New identifiers include the workspace. Check historical
+ * identifiers only within the authenticated workspace and project.
  */
 
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 
@@ -99,12 +96,25 @@ export function isBacklogState(v: unknown): v is BacklogState {
   return typeof v === 'string' && (BACKLOG_STATES as readonly string[]).includes(v);
 }
 
-/** Stable id: sha1('<projectKey>|<kind>|<normalized title>'). */
-export function computeStableId(projectKey: string, kind: BacklogKind, title: string): string {
-  const normalized = title.trim().toLowerCase().replace(/\s+/g, ' ');
-  return createHash('sha1')
-    .update(`${projectKey.toUpperCase()}|${kind}|${normalized}`)
+function backlogIds(input: UpsertInput) {
+  const project = input.projectKey.toUpperCase();
+  const normalized = input.title.trim().toLowerCase().replace(/\s+/g, ' ');
+  const id = createHash('sha256')
+    .update(JSON.stringify([input.workspaceId, project, input.kind, normalized]))
     .digest('hex');
+  const legacy = createHash('sha1').update(`${project}|${input.kind}|${normalized}`).digest('hex');
+  return { id, legacy };
+}
+
+async function existingItem(input: UpsertInput) {
+  const { id, legacy } = backlogIds(input);
+  const row = await getLibsqlDb()
+    .prepare(
+      `SELECT * FROM project_backlog_items
+    WHERE workspace_id=? AND project_key=? AND id IN (?,?) ORDER BY id=? DESC LIMIT 1`,
+    )
+    .get<BacklogRow>(input.workspaceId, input.projectKey.toUpperCase(), id, legacy, id);
+  return { id, row };
 }
 
 export interface ListFilter {
@@ -160,64 +170,52 @@ export interface UpsertInput {
   evidence?: BacklogEvidence | null;
 }
 
-/**
- * Idempotent ingest used by the LLM regen path.
- *
- * - If an item with the same stable id exists: refresh `description` and
- *   `evidence` (so LLM rationale can improve), but do NOT change `state`,
- *   `title`, `source`, or any user-set field. Bumps `updated_at`.
- * - If it doesn't exist: insert a new row with state='open'.
- *
- * Returns the resulting row.
- */
-export async function ingestBacklogItem(input: UpsertInput): Promise<BacklogItem> {
+export async function ingestBacklogItem(input: UpsertInput) {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
   const projectKey = input.projectKey.toUpperCase();
-  const id = computeStableId(projectKey, input.kind, input.title);
-
-  const existing = await db
-    .prepare(`SELECT id FROM project_backlog_items WHERE id = ?`)
-    .get<{ id: string }>(id);
-
-  const evidenceJson = input.evidence ? JSON.stringify(input.evidence) : null;
-
-  if (existing) {
-    await db
+  const { id, row } = await existingItem(input);
+  const evidence = input.evidence ? JSON.stringify(input.evidence) : null;
+  if (row) {
+    const description = input.description ?? row.description;
+    const nextEvidence = evidence ?? row.evidence;
+    if (description === row.description && nextEvidence === row.evidence) return 'skipped';
+    const result = await db
       .prepare(
         `UPDATE project_backlog_items
-         SET description = COALESCE(?, description),
-             evidence    = COALESCE(?, evidence),
-             updated_at  = datetime('now')
-         WHERE id = ?`,
-      )
-      .run(input.description ?? null, evidenceJson, id);
-  } else {
-    await db
-      .prepare(
-        `INSERT INTO project_backlog_items
-         (id, workspace_id, project_key, kind, title, description,
-          source, state, ai_generated, evidence)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+      SET description=coalesce(?,description), evidence=coalesce(?,evidence), updated_at=datetime('now')
+      WHERE workspace_id=? AND project_key=? AND id=?
+        AND (description IS NOT coalesce(?,description) OR evidence IS NOT coalesce(?,evidence))`,
       )
       .run(
-        id,
+        input.description ?? null,
+        evidence,
         input.workspaceId,
         projectKey,
-        input.kind,
-        input.title.trim(),
+        row.id,
         input.description ?? null,
-        input.source ?? 'almanac',
-        input.aiGenerated === false ? 0 : 1,
-        evidenceJson,
+        evidence,
       );
+    return result.changes ? 'updated' : 'skipped';
   }
-
-  const row = await db
-    .prepare(`SELECT * FROM project_backlog_items WHERE id = ?`)
-    .get<BacklogRow>(id);
-  if (!row) throw new Error('ingestBacklogItem: row not found after upsert');
-  return rowTo(row);
+  const result = await db
+    .prepare(
+      `INSERT INTO project_backlog_items
+    (id,workspace_id,project_key,kind,title,description,source,state,ai_generated,evidence)
+    VALUES (?,?,?,?,?,?,?,'open',?,?) ON CONFLICT(id) DO NOTHING`,
+    )
+    .run(
+      id,
+      input.workspaceId,
+      projectKey,
+      input.kind,
+      input.title.trim(),
+      input.description ?? null,
+      input.source ?? 'almanac',
+      input.aiGenerated === false ? 0 : 1,
+      evidence,
+    );
+  return result.changes ? 'inserted' : 'skipped';
 }
 
 /**
@@ -232,18 +230,8 @@ export async function createBacklogItem(input: UpsertInput): Promise<BacklogItem
   const projectKey = input.projectKey.toUpperCase();
   const title = input.title.trim();
   if (!title) throw new Error('title is required');
-  const id = computeStableId(projectKey, input.kind, title);
-
-  const existing = await db
-    .prepare(`SELECT id FROM project_backlog_items WHERE id = ?`)
-    .get<{ id: string }>(id);
-  if (existing) {
-    throw new Error('an item with this title already exists for this project');
-  }
-
-  // Use a fresh uuid here would defeat dedup, but stable id IS the primary
-  // key — keep it. randomUUID isn't needed.
-  void randomUUID;
+  const { id, row: existing } = await existingItem(input);
+  if (existing) throw new Error('an item with this title already exists for this project');
   await db
     .prepare(
       `INSERT INTO project_backlog_items
@@ -263,8 +251,8 @@ export async function createBacklogItem(input: UpsertInput): Promise<BacklogItem
     );
 
   const row = await db
-    .prepare(`SELECT * FROM project_backlog_items WHERE id = ?`)
-    .get<BacklogRow>(id);
+    .prepare(`SELECT * FROM project_backlog_items WHERE workspace_id=? AND project_key=? AND id = ?`)
+    .get<BacklogRow>(input.workspaceId, projectKey, id);
   if (!row) throw new Error('createBacklogItem: row not found after insert');
   return rowTo(row);
 }
@@ -278,6 +266,7 @@ export interface UpdateInput {
 
 export async function updateBacklogItem(
   workspaceId: string,
+  projectKey: string,
   id: string,
   patch: UpdateInput,
 ): Promise<BacklogItem | null> {
@@ -285,8 +274,8 @@ export async function updateBacklogItem(
   const db = getLibsqlDb();
 
   const existing = await db
-    .prepare(`SELECT * FROM project_backlog_items WHERE workspace_id = ? AND id = ?`)
-    .get<BacklogRow>(workspaceId, id);
+    .prepare(`SELECT * FROM project_backlog_items WHERE workspace_id = ? AND project_key=? AND id = ?`)
+    .get<BacklogRow>(workspaceId, projectKey.toUpperCase(), id);
   if (!existing) return null;
 
   const sets: string[] = [];
@@ -323,29 +312,29 @@ export async function updateBacklogItem(
 
   sets.push("updated_at = datetime('now')");
 
-  await db
-    .prepare(`UPDATE project_backlog_items SET ${sets.join(', ')} WHERE id = ?`)
-    .run(...params, id);
-
   const row = await db
-    .prepare(`SELECT * FROM project_backlog_items WHERE id = ?`)
-    .get<BacklogRow>(id);
+    .prepare(
+      `UPDATE project_backlog_items SET ${sets.join(', ')}
+       WHERE workspace_id=? AND project_key=? AND id=? RETURNING *`,
+    )
+    .get<BacklogRow>(...params, workspaceId, projectKey.toUpperCase(), id);
   return row ? rowTo(row) : null;
 }
 
-export async function deleteBacklogItem(workspaceId: string, id: string): Promise<boolean> {
+export async function deleteBacklogItem(
+  workspaceId: string,
+  projectKey: string,
+  id: string,
+): Promise<boolean> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
   const result = await db
-    .prepare(`DELETE FROM project_backlog_items WHERE workspace_id = ? AND id = ?`)
-    .run(workspaceId, id);
+    .prepare(`DELETE FROM project_backlog_items WHERE workspace_id = ? AND project_key=? AND id = ?`)
+    .run(workspaceId, projectKey.toUpperCase(), id);
   return result.changes > 0;
 }
 
-export async function getLastIngestAt(
-  workspaceId: string,
-  projectKey: string,
-): Promise<string | null> {
+export async function getLastIngestAt(workspaceId: string, projectKey: string): Promise<string | null> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
   const row = await db

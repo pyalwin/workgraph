@@ -1,7 +1,7 @@
+import {ownedWorkspaceId} from '@/lib/active-workspace';
 import { NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { listGithubReposForWorkspace } from '@/lib/almanac/project-github-config';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
 import {
   attachProjectConnector,
   listProjectConnectors,
@@ -77,7 +77,8 @@ export async function GET(_req: Request, props: { params: Promise<{ key: string 
 
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
   const [allConnectors, availableRepos] = await Promise.all([
     listProjectConnectors(workspaceId, projectKey),
     listGithubReposForWorkspace(workspaceId),
@@ -111,7 +112,8 @@ export async function PUT(req: Request, props: { params: Promise<{ key: string }
   const params = await props.params;
   try {
     const projectKey = params.key.toUpperCase();
-    const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+    const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
     const connector = await attachProjectConnector({
       workspaceId,
       projectKey,

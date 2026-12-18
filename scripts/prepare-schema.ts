@@ -8,7 +8,7 @@ async function prepare() {
   try {
     await ensureSchemaAsync();
     const version = await db.prepare(
-      "SELECT version FROM workgraph_migrations WHERE version='007-manual-sync'",
+      "SELECT version FROM workgraph_migrations WHERE version='008-workspace-projects'",
     ).get();
     if (!version) throw new Error('Schema initialization incomplete. Check the migration logs.');
     console.log('Workgraph schema ready');

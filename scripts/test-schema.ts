@@ -16,9 +16,9 @@ test('application DDL stays in versioned migrations',()=>{
 
 const snapshot='docs/schema-contract.json';
 const review='docs/schema-review.md';
-const planChecks:Record<string,[string,string[]]>={
-  idx_custom_match:[matchSql,['["acme.org"]','a','deals']],
-  idx_scoped_pipeline_item:['DELETE FROM scoped_pipeline_links WHERE item_source=? AND workspace_id=?',['gmail','a']],
+const planChecks:Record<string,[string,string[],string]>={
+  idx_custom_match:[matchSql,['["acme.org"]','a','deals'],'match_key=?'],
+  idx_scoped_pipeline_item:['DELETE FROM scoped_pipeline_links WHERE item_source=? AND workspace_id=?',['gmail','a'],'item_source=?'],
 };
 
 test('schema contract, versioned upgrades, foreign keys and indexed tenant queries',async t=>{
@@ -48,6 +48,13 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
       const old=JSON.parse(git('show',base+':'+snapshot));
       if(JSON.stringify(old.schema)!==JSON.stringify(schema)){
         assert.ok(parseInt(version,10)>parseInt(old.version,10),'Increment the schema version');
+        for (const key of Object.keys(old.schema)) {
+          if (key.startsWith('index ') && !(key in schema)) {
+            const change=git('diff','-U0',base,'HEAD','--',review);
+            assert.ok(change.split('\n').some(line=>line.startsWith('+') && line.includes(key.slice(6))),
+              'Document replacement plans and rollback for removed '+key);
+          }
+        }
         for(const [key,sql] of Object.entries(schema)){
           if(key.startsWith('index ') && old.schema[key]!==sql)
             assert.ok(planChecks[key.slice(6)],'Add an EXPLAIN case for '+key);
@@ -55,6 +62,25 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
       }
     }
   }
+  await db.exec(`DROP TABLE workspace_projects;
+    DELETE FROM workgraph_migrations;
+    INSERT INTO workgraph_migrations(version) VALUES ('007-manual-sync');
+    INSERT INTO project_summaries(project_key,name) VALUES ('XYZ','Unassigned');`);
+  _resetSchemaInitForTests();
+  await ensureSchemaAsync();
+  assert.deepEqual(await catalog(),schema);
+  assert.deepEqual(await db.prepare('SELECT * FROM workspace_projects').all(),[]);
+  assert.deepEqual(await db.prepare('SELECT name FROM project_summaries').all(),[{name:'Unassigned'}]);
+  // An unversioned upgrade must not assign old project text or bindings to
+  // whichever connector happens to come first.
+  await db.exec(`DELETE FROM workgraph_migrations;
+    INSERT INTO workspace_connector_configs(id,workspace_id,slot,source,server_id,transport)
+    VALUES ('a','unknown','one','jira','server','stdio')`);
+  _resetSchemaInitForTests();
+  await ensureSchemaAsync();
+  assert.deepEqual(await db.prepare('SELECT * FROM project_connectors').all(),[]);
+  assert.deepEqual(await db.prepare('SELECT * FROM workspace_projects').all(),[]);
+  assert.deepEqual(await db.prepare('SELECT created_via FROM project_summaries').all(),[{created_via:null}]);
   await db.exec(`DROP TABLE workspace_sync_runs;
     DELETE FROM workgraph_migrations;
     INSERT INTO workgraph_migrations(version) VALUES ('006-custom-rows');
@@ -76,12 +102,15 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
   const upgraded=await catalog();
   delete upgraded['table deals'];
   assert.deepEqual(upgraded,schema);
+  const projectPlan=await db.prepare('EXPLAIN QUERY PLAN SELECT name FROM workspace_projects WHERE workspace_id=? AND project_key=?')
+    .all<{detail:string}>('pilot','ABC');
+  assert.ok(projectPlan.some(row=>row.detail.includes('SEARCH workspace_projects USING INDEX sqlite_autoindex_workspace_projects_') && row.detail.includes('workspace_id=? AND project_key=?')));
   const lookup=await db.prepare('EXPLAIN QUERY PLAN SELECT state FROM workspace_sync_runs WHERE workspace_id=?')
     .all<{detail:string}>('pilot');
   assert.ok(lookup.some(row=>row.detail.includes('SEARCH workspace_sync_runs USING PRIMARY KEY')));
-  for(const [index,[sql,args]] of Object.entries(planChecks)){
+  for(const [index,[sql,args,probe]] of Object.entries(planChecks)){
     const plan=await db.prepare('EXPLAIN QUERY PLAN '+sql).all<{detail:string}>(...args);
-    assert.ok(plan.some(r=>r.detail.includes(index==='idx_custom_match'?'match_key=?':'item_source=?')),JSON.stringify(plan));
+    assert.ok(plan.some(r=>r.detail.includes(probe)),JSON.stringify(plan));
     assert.ok(plan.some(r=>r.detail.includes('SEARCH ') && r.detail.includes(index+' ')),JSON.stringify(plan));
   }
   assert.deepEqual(await db.prepare('PRAGMA foreign_key_check').all(),[]);

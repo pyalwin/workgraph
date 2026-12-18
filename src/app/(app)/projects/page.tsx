@@ -1,3 +1,4 @@
+import {getUserWorkspaceId} from '@/lib/active-workspace';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getProjectSummaryCards } from '@/lib/project-queries';
 import { ProjectsIndexClient } from './projects-client';
@@ -9,7 +10,8 @@ export default async function ProjectsPage() {
   await ensureSchemaAsync();
   
 
-  const cards = await getProjectSummaryCards('30d');
+  const owner=await getUserWorkspaceId();
+  const cards = owner ? await getProjectSummaryCards(owner,'30d') : [];
   return (
     <WorkspaceModuleGuard module="projects">
       <ProjectsIndexClient initialCards={cards} />

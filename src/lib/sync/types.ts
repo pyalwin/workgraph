@@ -18,6 +18,7 @@ export interface SyncResult {
   itemsSynced: number;
   itemsUpdated: number;
   itemsSkipped: number;
+  changedJiraRefs?: string[];
   errors: string[];
 }
 

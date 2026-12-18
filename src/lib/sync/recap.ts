@@ -1,8 +1,8 @@
 import {ensureSchemaAsync} from '../db/init-schema-async';
 import { runPrompt } from '@/lib/ai/runner';
 import { getLibsqlDb } from '../db/libsql';
-import { buildProjectItemFilter } from '../project-connectors';
-import { resolveAlmanacWorkspaceId } from '../almanac/workspace-resolver';
+import { projectItemFilters } from '../project-connectors';
+import { projectStore } from '../db/stores';
 
 const PROJECT_NAMES: Record<string, string> = {
   ALPHA: 'Alpha Initiative',
@@ -20,22 +20,22 @@ interface ProjectStats {
   recentItems: { title: string; summary: string | null; status: string | null; source_id: string }[];
 }
 
-async function getProjectStats(): Promise<ProjectStats[]> {
+async function getProjectStats(workspaceId: string): Promise<ProjectStats[]> {
   const db = getLibsqlDb();
 
-  // Source of truth: project_summaries (manual, jira-sync, or connector-attach
+  // Source of truth: workspace_projects (manual, jira-sync, or connector-attach
   // origin). Union with JIRA project keys observed in work_items so projects
   // without a summaries row yet still get a recap generated.
   const summaryRows = await db
-    .prepare(`SELECT project_key FROM project_summaries`)
-    .all<{ project_key: string }>();
+    .prepare(`SELECT project_key FROM workspace_projects WHERE workspace_id=?`)
+    .all<{ project_key: string }>(workspaceId);
   const observedJiraKeys = await db
     .prepare(
       `SELECT DISTINCT json_extract(metadata, '$.project') as project_key
        FROM work_items
-       WHERE source = 'jira' AND json_extract(metadata, '$.project') IS NOT NULL`,
+       WHERE workspace_id=? AND source = 'jira' AND json_valid(metadata) AND json_extract(metadata, '$.project') IS NOT NULL`,
     )
-    .all<{ project_key: string }>();
+    .all<{ project_key: string }>(workspaceId);
   const projectKeySet = new Set<string>();
   for (const r of summaryRows) projectKeySet.add(r.project_key);
   for (const r of observedJiraKeys) projectKeySet.add(r.project_key);
@@ -43,9 +43,9 @@ async function getProjectStats(): Promise<ProjectStats[]> {
 
   const out: ProjectStats[] = [];
   for (const { project_key } of projects) {
-    const workspaceId = await resolveAlmanacWorkspaceId(project_key);
-    const filter = await buildProjectItemFilter(workspaceId, project_key);
-    const filterWi = await buildProjectItemFilter(workspaceId, project_key, 'wi');
+    const byAlias = await projectItemFilters(workspaceId, project_key);
+    const filter = byAlias();
+    const filterWi = byAlias('wi');
 
     const items = await db
       .prepare(
@@ -85,14 +85,14 @@ async function getProjectStats(): Promise<ProjectStats[]> {
   return out;
 }
 
-async function generateRecap(project: ProjectStats): Promise<string> {
+async function generateRecap(workspaceId: string, project: ProjectStats): Promise<string> {
   try {
     const itemList = project.recentItems
       .map((i) => `- [${i.source_id}] ${i.title} (${i.status || 'unknown'})${i.summary ? ` — ${i.summary}` : ''}`)
       .join('\n');
 
     const { text } = await runPrompt({
-      task: 'recap',
+      task: 'recap', workspaceId,
       maxOutputTokens: 300,
       prompt: `Write a 2-3 sentence project recap for "${project.name}" (${project.key}). Stats: ${project.itemCount} total items, ${project.doneCount} done, ${project.activeCount} active, ${project.blockerCount} blockers.\n\nRecent items:\n${itemList}\n\nFocus on: what's the current state, what's being worked on, any blockers or risks. Be concise and direct. No markdown, no bullet points, just prose.`,
     });
@@ -114,25 +114,17 @@ function computeSimpleRecap(project: ProjectStats): string {
   return `${parts.join(', ')}. ${pct}% completion rate.`;
 }
 
-export async function generateAllRecaps(): Promise<{ generated: number }> {
-  const db = getLibsqlDb();
-
+export async function generateAllRecaps(workspaceId = 'default'): Promise<{ generated: number }> {
   await ensureSchemaAsync();
 
-  const projects = await getProjectStats();
+  const projects = await getProjectStats(workspaceId);
   let generated = 0;
 
   for (const project of projects) {
     console.log(`  Generating recap for ${project.key} (${project.name})...`);
-    const recap = await generateRecap(project);
+    const recap = await generateRecap(workspaceId, project);
 
-    await db
-      .prepare(
-        `INSERT OR REPLACE INTO project_summaries (project_key, name, recap, item_count, done_count, active_count, blocker_count, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-      )
-      .run(project.key, project.name, recap, project.itemCount, project.doneCount, project.activeCount, project.blockerCount);
-
+    await projectStore.save(workspaceId, project.key, project.name, 'recap', recap);
     generated++;
   }
 

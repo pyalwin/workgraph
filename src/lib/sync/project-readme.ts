@@ -1,7 +1,7 @@
 /**
  * Project README — stable, descriptive document about WHAT a project is.
  *
- * Different from `project_summaries.recap` which is a rolling status update
+ * Different from `workspace_projects.recap` which is a rolling status update
  * (what shipped / in progress / watch). This is the *identity* of the
  * project: purpose, scope, key components, recurring themes, and the
  * people who live in it.
@@ -26,8 +26,8 @@ import { z } from 'zod';
 import { ensureSchemaAsync } from '../db/init-schema-async';
 import { getLibsqlDb } from '../db/libsql';
 import { getModel } from '../ai';
-import { buildProjectItemFilter } from '../project-connectors';
-import { resolveAlmanacWorkspaceId } from '../almanac/workspace-resolver';
+import { projectItemFilters } from '../project-connectors';
+import { projectStore } from '../db/stores';
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
@@ -56,25 +56,23 @@ interface ReadmeContext {
   recentDecisions: string[];
 }
 
-async function gatherContext(projectKey: string): Promise<ReadmeContext | null> {
+async function gatherContext(workspaceId: string, projectKey: string): Promise<ReadmeContext | null> {
   const db = getLibsqlDb();
 
   // Look for a JIRA project hub if one was synthesized; otherwise fall back
-  // to the project_summaries name. README generation should still proceed
+  // to the workspace_projects name. README generation should still proceed
   // for JIRA-less projects as long as some bound items exist.
   const projectRow = await db
-    .prepare(`SELECT title FROM work_items WHERE source='jira' AND source_id = ?`)
-    .get<{ title: string }>(`project:${projectKey}`);
-  const summaryRow = await db
-    .prepare(`SELECT name FROM project_summaries WHERE project_key = ?`)
-    .get<{ name: string }>(projectKey);
-  const projectTitle = projectRow?.title ?? summaryRow?.name ?? null;
+    .prepare(`SELECT title FROM work_items WHERE workspace_id=? AND source='jira' AND source_id = ?`)
+    .get<{ title: string }>(workspaceId, `project:${projectKey}`);
+  const summaryRow = await projectStore.get(workspaceId, projectKey);
+  const projectTitle = projectRow?.title ?? summaryRow?.name ?? projectKey;
   if (!projectTitle) return null;
 
   // Resolve the project's connector bindings into reusable SQL filters.
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
-  const filter = await buildProjectItemFilter(workspaceId, projectKey);
-  const filterWi = await buildProjectItemFilter(workspaceId, projectKey, 'wi');
+  const byAlias = await projectItemFilters(workspaceId, projectKey);
+  const filter = byAlias();
+  const filterWi = byAlias('wi');
 
   const counts = await db
     .prepare(
@@ -125,7 +123,7 @@ async function gatherContext(projectKey: string): Promise<ReadmeContext | null> 
          FROM entities e
          JOIN entity_mentions em ON em.entity_id = e.id
          JOIN work_items wi ON wi.id = em.item_id
-         WHERE e.entity_type = ?
+         WHERE e.workspace_id=wi.workspace_id AND e.entity_type = ?
            AND ${filterWi.sql}
          GROUP BY e.id
          ORDER BY c DESC
@@ -210,6 +208,7 @@ const ChunkInsightSchema = z.object({
 type ChunkInsight = z.infer<typeof ChunkInsightSchema>;
 
 async function extractChunkInsights(
+  workspaceId: string,
   chunkIdx: number,
   totalChunks: number,
   ticketLines: string[],
@@ -233,7 +232,9 @@ ${ticketLines.join('\n')}`;
 
   try {
     const { object } = await generateObject({
-      model: getModel('extract'),
+      model: getModel('extract', workspaceId),
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(45_000),
       maxOutputTokens: 1200,
       system,
       schema: ChunkInsightSchema,
@@ -265,7 +266,7 @@ function dedupeWithCounts(items: string[]): Array<{ name: string; count: number 
     .sort((a, b) => b.count - a.count);
 }
 
-async function reduceToReadme(input: ReduceInput): Promise<string | null> {
+async function reduceToReadme(workspaceId: string, input: ReduceInput): Promise<string | null> {
   const { ctx, chunkInsights } = input;
 
   // Merge per-chunk extractions across all chunks. The reducer never sees
@@ -360,7 +361,9 @@ ${ctx.recentDecisions.length > 0
 
   try {
     const { text } = await generateText({
-      model: getModel('narrative'),
+      model: getModel('narrative', workspaceId),
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(45_000),
       maxOutputTokens: 2000,
       system,
       prompt: user,
@@ -373,11 +376,12 @@ ${ctx.recentDecisions.length > 0
 }
 
 export async function generateProjectReadme(
+  workspaceId: string,
   projectKey: string,
 ): Promise<{ ok: true; length: number; chunks: number } | { ok: false; reason: string }> {
   await ensureInit();
 
-  const ctx = await gatherContext(projectKey);
+  const ctx = await gatherContext(workspaceId, projectKey);
   if (!ctx) return { ok: false, reason: 'project hub not found' };
   if (ctx.ticketLines.length === 0) return { ok: false, reason: 'no tickets in project' };
 
@@ -389,36 +393,23 @@ export async function generateProjectReadme(
   }
 
   const chunkResults = await Promise.all(
-    chunks.map((lines, idx) => extractChunkInsights(idx, chunks.length, lines)),
+    chunks.map((lines, idx) => extractChunkInsights(workspaceId, idx, chunks.length, lines)),
   );
   const chunkInsights = chunkResults.filter((c): c is ChunkInsight => c !== null);
   if (chunkInsights.length === 0) return { ok: false, reason: 'all chunk extractions failed' };
 
   // REDUCE — merge insights into the final README
-  const readme = await reduceToReadme({ ctx, chunkInsights });
+  const readme = await reduceToReadme(workspaceId, { ctx, chunkInsights });
   if (!readme) return { ok: false, reason: 'reduce step failed' };
 
-  const db = getLibsqlDb();
-  await db
-    .prepare(
-      `INSERT INTO project_summaries (project_key, name, readme, readme_generated_at, updated_at)
-       VALUES (?, ?, ?, datetime('now'), datetime('now'))
-       ON CONFLICT(project_key) DO UPDATE SET
-         readme = excluded.readme,
-         readme_generated_at = excluded.readme_generated_at,
-         updated_at = excluded.updated_at`,
-    )
-    .run(projectKey, ctx.projectName, readme);
+  await projectStore.save(workspaceId, projectKey, ctx.projectName, 'readme', readme);
 
   return { ok: true, length: readme.length, chunks: chunkInsights.length };
 }
 
-export async function getProjectReadme(projectKey: string): Promise<{ readme: string | null; generatedAt: string | null }> {
+export async function getProjectReadme(workspaceId: string, projectKey: string): Promise<{ readme: string | null; generatedAt: string | null }> {
   await ensureInit();
-  const db = getLibsqlDb();
-  const row = await db
-    .prepare(`SELECT readme, readme_generated_at FROM project_summaries WHERE project_key = ?`)
-    .get<{ readme: string | null; readme_generated_at: string | null }>(projectKey);
+  const row = await projectStore.content(workspaceId, projectKey);
   return {
     readme: row?.readme ?? null,
     generatedAt: row?.readme_generated_at ?? null,

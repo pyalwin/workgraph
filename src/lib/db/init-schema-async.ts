@@ -862,25 +862,9 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
   }
 }
 
-/**
- * One-time backfill for project_connectors. Idempotent — uses INSERT OR
- * IGNORE against the unique (workspace_id, project_key, kind, ref) index so
- * re-running on an already-backfilled DB is a no-op.
- *
- * Sources:
- *   1. Every project_summaries row → kind='jira', ref=project_key.
- *      Workspace is inferred from project_github_configs when available,
- *      otherwise falls back to the first known workspace_id from
- *      workspace_connector_configs (single-tenant deploys).
- *   2. Every project_github_configs row → kind='github', ref=repo, with
- *      remaining columns folded into the config JSON.
- *   3. project_summaries.created_via set to 'jira-sync' for any row where
- *      the column is null (every row before this change came from JIRA).
- */
-async function backfillProjectConnectors(db: ReturnType<typeof getLibsqlDb>): Promise<boolean> {
-  // 2. GitHub configs → project_connectors. Done first because it carries
-  // workspace_id explicitly per row, which we'll also use to resolve the
-  // workspace for JIRA backfill below.
+// Only migrate bindings with an explicit owner. Historical summaries have
+// no workspace ID and cannot establish a Jira binding.
+async function backfillProjectConnectors(db: ReturnType<typeof getLibsqlDb>): Promise<void> {
   await db.exec(`
     INSERT OR IGNORE INTO project_connectors
       (id, workspace_id, project_key, kind, ref, config, created_at, updated_at)
@@ -901,48 +885,6 @@ async function backfillProjectConnectors(db: ReturnType<typeof getLibsqlDb>): Pr
     FROM project_github_configs
   `);
 
-  // 1. JIRA backfill: one row per project_summaries entry. Use the
-  // workspace_id we can infer from an existing GitHub binding for the same
-  // project; if none, fall back to the first workspace in
-  // workspace_connector_configs (single-tenant case).
-  const fallbackRows = await db
-    .prepare(`SELECT workspace_id FROM workspace_connector_configs LIMIT 1`)
-    .all<{ workspace_id: string }>();
-  const fallbackWorkspace = fallbackRows[0]?.workspace_id ?? null;
-
-  if (fallbackWorkspace) {
-    await db
-      .prepare(`
-        INSERT OR IGNORE INTO project_connectors
-          (id, workspace_id, project_key, kind, ref, config, created_at, updated_at)
-        SELECT
-          'pc_jira_' || ps.project_key,
-          COALESCE(
-            (SELECT pgc.workspace_id FROM project_github_configs pgc
-              WHERE pgc.project_key = ps.project_key LIMIT 1),
-            ?
-          ),
-          ps.project_key,
-          'jira',
-          ps.project_key,
-          '{}',
-          COALESCE(ps.updated_at, datetime('now')),
-          datetime('now')
-        FROM project_summaries ps
-      `)
-      .run(fallbackWorkspace);
-  } else if (await db.prepare('SELECT 1 FROM project_summaries LIMIT 1').get()) {
-    // Retry on the next cold start after a connector becomes available.
-    return false;
-  }
-
-  // 3. Mark provenance for legacy rows.
-  await db.exec(`
-    UPDATE project_summaries
-    SET created_via = 'jira-sync'
-    WHERE created_via IS NULL
-  `);
-  return true;
 }
 
 /**
@@ -968,18 +910,17 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '007-manual-sync';
+    const version = '008-workspace-projects';
     let previous: string | undefined;
     try {
       const applied = await db.prepare(
-        "SELECT version FROM workgraph_migrations WHERE version IN (?, '006-custom-rows', '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
+        "SELECT version FROM workgraph_migrations WHERE version IN (?, '007-manual-sync', '006-custom-rows', '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
       ).get<{version: string}>(version);
       if (applied?.version === version) return;
       previous = applied?.version;
     } catch (error) {
       if (!/no such table: (main\.)?workgraph_migrations/i.test(String(error))) throw error;
     }
-    let complete = true;
     if (!previous) {
       // Migrations run BEFORE the DDL so columns added since older deploys
       // are present on existing tables before any CREATE INDEX statement
@@ -991,7 +932,7 @@ export async function ensureSchemaAsync(): Promise<void> {
       await db.raw.execute(`CREATE TRIGGER IF NOT EXISTS reset_empty_chunk_item
         AFTER UPDATE OF title, body, source, source_id, item_type, metadata, author, url, created_at ON work_items
         BEGIN DELETE FROM empty_chunk_items WHERE item_id=NEW.id; END`);
-      complete = await backfillProjectConnectors(db);
+      await backfillProjectConnectors(db);
       await backfillWorkspaceScopedTables(db);
     }
     if (!previous || previous === '003-item-ownership') {
@@ -1008,6 +949,14 @@ export async function ensureSchemaAsync(): Promise<void> {
       // Older versions also set checked_at on failure. Only ready rows are reliable.
       await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
     }
+    // Legacy summaries have no verified owner. Never infer one from a project key.
+    await db.raw.execute(`CREATE TABLE IF NOT EXISTS workspace_projects (
+      workspace_id TEXT NOT NULL REFERENCES workspace_config(id) ON DELETE CASCADE,
+      project_key TEXT NOT NULL, name TEXT NOT NULL, created_via TEXT,
+      recap TEXT, summary_generated_at TEXT, readme TEXT, readme_generated_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY(workspace_id,project_key)
+    )`);
     // One bounded manual run per owner. Expiration is checked on demand.
     await db.raw.execute(`CREATE TABLE IF NOT EXISTS workspace_sync_runs (
       workspace_id TEXT PRIMARY KEY REFERENCES workspace_config(id) ON DELETE CASCADE,
@@ -1054,7 +1003,6 @@ export async function ensureSchemaAsync(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_dashboard_assignee
        ON action_items(state, LOWER(COALESCE(assignee,'')), source_item_id) WHERE state='open'`,
     ], 'write');
-    if (!complete) return;
     await db.prepare('INSERT OR IGNORE INTO workgraph_migrations (version) VALUES (?)').run(version);
   })();
   // Don't cache a rejected promise — a transient DDL failure should not

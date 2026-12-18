@@ -195,7 +195,7 @@ export function buildChatTools(workspaceId: string) {
     }),
     execute: async ({ period }) => {
       await initSchema();
-      const cards = await getProjectSummaryCards(period ?? '30d');
+      const cards = await getProjectSummaryCards(workspaceId,period ?? '30d');
       return {
         count: cards.length,
         projects: cards.map((c) => ({
@@ -238,7 +238,7 @@ export function buildChatTools(workspaceId: string) {
     }),
     execute: async ({ projectKey, period }) => {
       await initSchema();
-      const detail = await getProjectDetail(projectKey, period ?? '30d');
+      const detail = await getProjectDetail(workspaceId,projectKey, period ?? '30d');
       return {
         project: detail.project,
         health: detail.health,

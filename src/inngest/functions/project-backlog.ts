@@ -13,8 +13,8 @@
 import { v4 as uuid } from 'uuid';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
 import { listProjectConnectors } from '@/lib/project-connectors';
+import { projectAvailable } from '@/lib/project-crud';
 import { inngest } from '../client';
 
 export const projectBacklogRefresh = inngest.createFunction(
@@ -22,17 +22,15 @@ export const projectBacklogRefresh = inngest.createFunction(
     id: 'project-backlog-refresh',
     name: 'Project · backlog refresh',
     triggers: [{ event: 'workgraph/project.backlog.refresh' }],
-    concurrency: { key: 'event.data.projectKey', limit: 1 },
+    concurrency: { key: 'event.data.workspaceId + "::" + event.data.projectKey', limit: 1 },
   },
   async ({ event, step }) => {
-    const data = event.data as { projectKey: string };
-    const projectKey = (data.projectKey || '').toUpperCase();
-    if (!projectKey) return { skipped: 'no projectKey' };
-
-    const workspaceId = await step.run('resolve-workspace', () =>
-      resolveAlmanacWorkspaceId(projectKey),
-    );
-
+    const { workspaceId, projectKey } = event.data as {
+      workspaceId: string; projectKey: string;
+    };
+    if (!workspaceId || !projectKey) return { skipped: 'missing owner or project' };
+    const active = await step.run('verify-project', () => projectAvailable(workspaceId, projectKey));
+    if (!active) return { skipped: 'project unavailable' };
     const githubBindings = await step.run('list-github-bindings', async () => {
       const all = await listProjectConnectors(workspaceId, projectKey);
       return all.filter((c) => c.kind === 'github');

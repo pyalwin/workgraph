@@ -1,3 +1,4 @@
+import {ownedWorkspaceId} from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import {
@@ -17,6 +18,8 @@ export async function POST(req: NextRequest) {
   const { user } = await withAuth();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
   let body: CreateBody;
   try {
     body = (await req.json()) as CreateBody;
@@ -38,7 +41,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const project = await createProject({
+    const project = await createProject(workspaceId,{
       key,
       name: name || key,
       createdVia: 'manual',

@@ -67,6 +67,7 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
     errors: [],
   };
 
+  const changedJiraRefs = new Set<string>();
   for (const input of items) {
     try {
       // Normalize before comparing with the previous enriched Gmail record.
@@ -74,6 +75,17 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
         ? {...input,author:parseEmailAddress(input.author)?.email ?? input.author}
         : input;
       const changed = (id:string) => {
+        if (item.source === 'jira') {
+          const recordRef = (metadata: WorkItemInput['metadata']) => {
+            const ref = metadata?.project ?? metadata?.entity_key;
+            if (typeof ref === 'string' && ref.trim()) changedJiraRefs.add(ref.trim());
+          };
+          recordRef(item.metadata);
+          // A move can also change the previous project's totals.
+          if (existing?.metadata && existing.metadata !== metadataStr) {
+            try { recordRef(JSON.parse(existing.metadata)); } catch { /* legacy metadata */ }
+          }
+        }
         if (changesOut instanceof Map) changesOut.set(id,item);
         else changesOut?.add(id);
       };
@@ -163,5 +175,6 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
     }
   }
 
+  if (changedJiraRefs.size) result.changedJiraRefs = [...changedJiraRefs];
   return result;
 }

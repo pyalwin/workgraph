@@ -1,3 +1,5 @@
+import {projectAvailable} from '@/lib/project-crud';
+import {getUserWorkspaceId} from '@/lib/active-workspace';
 /**
  * Manual trigger for "refresh PR trails for this project's workspace."
  * Project-scoped only in name — under the hood we kick the workspace's
@@ -19,7 +21,11 @@ export async function POST(
   req: Request,
   props: { params: Promise<{ key: string }> },
 ) {
-  await props.params;  // project key not used directly — see header comment
+  const params = await props.params;
+  const projectKey = params.key.toUpperCase();
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
+  if (!await projectAvailable(workspaceId,projectKey)) return NextResponse.json({error:'Project unavailable'},{status:404});
   await ensureSchemaAsync();
 
   let body: { since?: string } = {};
@@ -33,9 +39,9 @@ export async function POST(
   const githubSlots = await db
     .prepare(
       `SELECT workspace_id, slot FROM workspace_connector_configs
-       WHERE source = 'github' AND status != 'skipped'`,
+       WHERE workspace_id=? AND source = 'github' AND status != 'skipped'`,
     )
-    .all<{ workspace_id: string; slot: string }>();
+    .all<{ workspace_id: string; slot: string }>(workspaceId);
 
   if (githubSlots.length === 0) {
     return NextResponse.json(

@@ -1,0 +1,13 @@
+import { legacyAgentEnabled } from './legacy-agent';
+
+export function projectRefreshEvents(workspaceId: string, projectKey: string) {
+  return [
+    { name: 'workgraph/project-summary.regen', data: { workspaceId, projectKey, projectName: projectKey } },
+    { name: 'workgraph/project.readme.refresh', data: { workspaceId, projectKey } },
+    { name: 'workgraph/project.okrs.refresh', data: { workspaceId, projectKey } },
+    { name: 'workgraph/project.action-items.refresh', data: { workspaceId, projectKey } },
+    ...(legacyAgentEnabled
+      ? [{ name: 'workgraph/project.backlog.refresh', data: { workspaceId, projectKey } }]
+      : []),
+  ];
+}

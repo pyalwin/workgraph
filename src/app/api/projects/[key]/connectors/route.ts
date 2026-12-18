@@ -1,7 +1,8 @@
+import { projectRefreshEvents } from '@/lib/project-events';
+import {ownedWorkspaceId} from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
 import {
   ConnectorRefConflictError,
   PROJECT_KEY_PATTERN,
@@ -59,7 +60,8 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ key: str
   await ensureSchemaAsync();
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
   const connectors = await listProjectConnectors(workspaceId, projectKey);
   return NextResponse.json({ projectKey, workspaceId, connectors });
 }
@@ -98,7 +100,8 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
     );
   }
 
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
 
   // 422 if the kind's workspace connector isn't configured.
   const wsConn = await getConnectorConfigBySource(workspaceId, body.kind);
@@ -110,10 +113,10 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
   }
 
   // Implicit project creation if [key] doesn't exist yet.
-  const existing = await getProject(projectKey);
+  const existing = await getProject(workspaceId,projectKey);
   if (!existing) {
     try {
-      await createProject({ key: projectKey, name: projectKey, createdVia: 'connector-attach' });
+      await createProject(workspaceId,{ key: projectKey, name: projectKey, createdVia: 'connector-attach' });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return NextResponse.json({ error: message }, { status: 400 });
@@ -126,7 +129,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
       : {};
 
   try {
-    const connector = await attachProjectConnector({
+    const {changed,...connector} = await attachProjectConnector({
       workspaceId,
       projectKey,
       kind: body.kind,
@@ -142,18 +145,13 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
       await registerRepoOnWorkspaceConnector(workspaceId, wsConn.slot, ref);
     }
 
-    // Auto-regenerate the project's AI surfaces (README, OKRs, recap,
-    // action items, backlog) so the project detail page populates as soon
-    // as the binding lands. Best-effort — don't block the API response.
-    void Promise.allSettled([
-      inngest.send({ name: 'workgraph/project-summary.regen', data: { projectKey, projectName: projectKey } }),
-      inngest.send({ name: 'workgraph/project.readme.refresh', data: { projectKey } }),
-      inngest.send({ name: 'workgraph/project.okrs.refresh', data: { projectKey } }),
-      inngest.send({ name: 'workgraph/project.action-items.refresh', data: { projectKey } }),
-      inngest.send({ name: 'workgraph/project.backlog.refresh', data: { projectKey } }),
-    ]).catch(() => {
-      /* non-fatal — UI shows empty state until next refresh */
-    });
+    if (!changed) return NextResponse.json({ok:true,connector});
+    // Finish the batched send before Vercel can suspend the function.
+    try {
+      await inngest.send(projectRefreshEvents(workspaceId,projectKey));
+    } catch {
+      return NextResponse.json({ok:true,connector,warning:'Binding saved. Use Regenerate to retry the refresh.'},{status:201});
+    }
 
     return NextResponse.json({ ok: true, connector }, { status: 201 });
   } catch (err) {

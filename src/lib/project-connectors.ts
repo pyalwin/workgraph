@@ -127,7 +127,9 @@ export class ConnectorRefConflictError extends Error {
   }
 }
 
-export async function attachProjectConnector(input: AttachInput): Promise<ProjectConnector> {
+export async function attachProjectConnector(
+  input: AttachInput,
+): Promise<ProjectConnector & { changed: boolean }> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
 
@@ -136,62 +138,55 @@ export async function attachProjectConnector(input: AttachInput): Promise<Projec
   if (!ref) throw new Error('ref is required');
   validateRefShape(input.kind, ref);
 
-  // Conflict check: same (workspace, kind, ref) attached to a different project.
-  const conflict = await db
-    .prepare(
-      `SELECT project_key FROM project_connectors
-       WHERE workspace_id = ? AND kind = ? AND ref = ?
-       LIMIT 1`,
-    )
-    .get<{ project_key: string }>(input.workspaceId, input.kind, ref);
-  if (conflict && conflict.project_key !== projectKey) {
-    throw new ConnectorRefConflictError(conflict.project_key);
-  }
-
-  // Idempotent upsert on (workspace, project, kind, ref).
-  const existing = await db
-    .prepare(
-      `SELECT id FROM project_connectors
-       WHERE workspace_id = ? AND project_key = ? AND kind = ? AND ref = ?`,
-    )
-    .get<{ id: string }>(input.workspaceId, projectKey, input.kind, ref);
-
+  // Check exclusive ownership inside the same statement as the write.
   const config = JSON.stringify(input.config ?? {});
-
-  if (existing) {
-    await db
-      .prepare(
-        `UPDATE project_connectors
-         SET config = ?, updated_at = datetime('now')
-         WHERE id = ?`,
-      )
-      .run(config, existing.id);
-  } else {
-    await db
-      .prepare(
-        `INSERT INTO project_connectors
-         (id, workspace_id, project_key, kind, ref, config)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(randomUUID(), input.workspaceId, projectKey, input.kind, ref, config);
-  }
-
   const row = await db
     .prepare(
-      `SELECT * FROM project_connectors
-       WHERE workspace_id = ? AND project_key = ? AND kind = ? AND ref = ?`,
+      `
+    INSERT INTO project_connectors (id,workspace_id,project_key,kind,ref,config)
+    SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
+      SELECT 1 FROM project_connectors WHERE workspace_id=? AND kind=? AND ref=? AND project_key<>?
     )
-    .get<ConnectorRow>(input.workspaceId, projectKey, input.kind, ref);
-  if (!row) throw new Error('attach succeeded but row not readable');
-  return rowToConnector(row);
+    ON CONFLICT(workspace_id,project_key,kind,ref) DO UPDATE
+      SET config=excluded.config,updated_at=datetime('now')
+      WHERE project_connectors.config<>excluded.config
+    RETURNING *`,
+    )
+    .get<ConnectorRow>(
+      randomUUID(),
+      input.workspaceId,
+      projectKey,
+      input.kind,
+      ref,
+      config,
+      input.workspaceId,
+      input.kind,
+      ref,
+      projectKey,
+    );
+  if (row) return { ...rowToConnector(row), changed: true };
+
+  const current = await db
+    .prepare(
+      `SELECT * FROM project_connectors
+    WHERE workspace_id=? AND kind=? AND ref=? LIMIT 1`,
+    )
+    .get<ConnectorRow>(input.workspaceId, input.kind, ref);
+  if (!current) throw new Error('project binding no longer exists');
+  if (current.project_key !== projectKey) throw new ConnectorRefConflictError(current.project_key);
+  return { ...rowToConnector(current), changed: false };
 }
 
-export async function detachProjectConnector(workspaceId: string, id: string): Promise<boolean> {
+export async function detachProjectConnector(
+  workspaceId: string,
+  projectKey: string,
+  id: string,
+): Promise<boolean> {
   await ensureSchemaAsync();
   const db = getLibsqlDb();
   const result = await db
-    .prepare(`DELETE FROM project_connectors WHERE workspace_id = ? AND id = ?`)
-    .run(workspaceId, id);
+    .prepare(`DELETE FROM project_connectors WHERE workspace_id = ? AND project_key=? AND id = ?`)
+    .run(workspaceId, projectKey.toUpperCase(), id);
   return result.changes > 0;
 }
 
@@ -228,7 +223,7 @@ export function validateProjectKey(key: string): void {
  *
  * Returns `{ sql, params }` to be inlined into a WHERE clause:
  *
- *     const filter = await buildProjectItemFilter(workspaceId, projectKey);
+ *     const filter = (await projectItemFilters(workspaceId, projectKey))('wi');
  *     db.prepare(`SELECT * FROM work_items wi WHERE ${filter.sql}`)
  *       .all(...filter.params);
  *
@@ -239,15 +234,22 @@ export function validateProjectKey(key: string): void {
  * data), assume the project_key is a JIRA project key — that matches the
  * historical behavior before the decoupling change.
  */
-export async function buildProjectItemFilter(
+export async function projectItemFilters(workspaceId: string, projectKey: string) {
+  const connectors = await listProjectConnectors(workspaceId, projectKey);
+  return (tableAlias: '' | 'wi' | 'w' | 't' = '') =>
+    buildFilter(workspaceId, projectKey, connectors, tableAlias);
+}
+
+function buildFilter(
   workspaceId: string,
   projectKey: string,
-  tableAlias = '',
-): Promise<{ sql: string; params: string[] }> {
-  const connectors = await listProjectConnectors(workspaceId, projectKey);
+  connectors: ProjectConnector[],
+  tableAlias: string,
+) {
   const prefix = tableAlias ? `${tableAlias}.` : '';
   const sourceCol = `${prefix}source`;
-  const meta = (path: string) => `json_extract(${prefix}metadata, '${path}')`;
+  const meta = (path: string) =>
+    `(CASE WHEN json_valid(${prefix}metadata) THEN json_extract(${prefix}metadata, '${path}') END)`;
 
   // Group refs by kind.
   const jiraRefs = connectors.filter((c) => c.kind === 'jira').map((c) => c.ref);
@@ -258,7 +260,7 @@ export async function buildProjectItemFilter(
   // Legacy fallback: no bindings yet, behave as before (JIRA key = project key).
   if (jiraRefs.length === 0 && githubRefs.length === 0 && slackRefs.length === 0 && notionRefs.length === 0) {
     return {
-      sql: `${prefix}workspace_id = ? AND (${sourceCol} = 'jira' AND ${meta('$.project')} = ?)`,
+      sql: `${prefix}workspace_id = ? AND (${sourceCol} = 'jira' AND coalesce(${meta('$.project')},${meta('$.entity_key')}) = ?)`,
       params: [workspaceId, projectKey.toUpperCase()],
     };
   }

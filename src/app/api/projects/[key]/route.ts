@@ -1,3 +1,6 @@
+import {projectAvailable} from '@/lib/project-crud';
+import {ownedWorkspaceId} from '@/lib/active-workspace';
+import {getUserWorkspaceId} from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
@@ -39,7 +42,7 @@ interface ProjectActionItem {
   due_at: string | null;
 }
 
-async function getProjectAnomalies(projectKey: string): Promise<ProjectAnomaly[]> {
+async function getProjectAnomalies(workspaceId:string,projectKey: string): Promise<ProjectAnomaly[]> {
   const db = getLibsqlDb();
   // project-scoped anomalies + item-scoped anomalies for items in this project.
   const rows = await db
@@ -47,7 +50,7 @@ async function getProjectAnomalies(projectKey: string): Promise<ProjectAnomaly[]
       `SELECT id, scope, kind, severity, explanation, evidence_item_ids, detected_at,
               action_item_id, jira_issue_key, handled_at, dismissed_by_user
        FROM anomalies
-       WHERE resolved_at IS NULL
+       WHERE workspace_id=? AND resolved_at IS NULL
          AND (
            (dismissed_by_user = 0 AND handled_at IS NULL)
            OR (handled_at IS NOT NULL AND datetime(handled_at) > datetime('now', '-7 days'))
@@ -56,7 +59,7 @@ async function getProjectAnomalies(projectKey: string): Promise<ProjectAnomaly[]
            scope = ?
            OR scope IN (
              SELECT 'item:' || id FROM work_items
-             WHERE source = 'jira' AND json_extract(metadata, '$.entity_key') = ?
+             WHERE workspace_id=? AND source='jira' AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.entity_key') END=?
            )
            OR (kind = 'orphan_pr_batch' AND scope LIKE 'repo:%')
          )
@@ -74,7 +77,7 @@ async function getProjectAnomalies(projectKey: string): Promise<ProjectAnomaly[]
       jira_issue_key: string | null;
       handled_at: string | null;
       dismissed_by_user: number;
-    }>(`project:${projectKey}`, projectKey);
+    }>(workspaceId,`project:${projectKey}`,workspaceId,projectKey);
 
   const parsed = rows.map((r) => ({
     ...r,
@@ -93,9 +96,9 @@ async function getProjectAnomalies(projectKey: string): Promise<ProjectAnomaly[]
     const placeholders = Array.from(allIds).map(() => '?').join(',');
     const items = await db
       .prepare(
-        `SELECT id, source_id, title, url FROM work_items WHERE id IN (${placeholders})`,
+        `SELECT id, source_id, title, url FROM work_items WHERE workspace_id=? AND id IN (${placeholders})`,
       )
-      .all<AnomalyEvidence>(...allIds);
+      .all<AnomalyEvidence>(workspaceId,...allIds);
     for (const it of items) evidenceMap.set(it.id, it);
   }
 
@@ -116,7 +119,7 @@ async function getProjectAnomalies(projectKey: string): Promise<ProjectAnomaly[]
   });
 }
 
-async function getProjectActionItems(projectKey: string): Promise<ProjectActionItem[]> {
+async function getProjectActionItems(workspaceId:string,projectKey: string): Promise<ProjectActionItem[]> {
   const db = getLibsqlDb();
   // Match on the project-hub source_id (legacy 'jira' or new 'manual' hub)
   // OR on any work_item that the project's connector bindings claim — covers
@@ -127,16 +130,16 @@ async function getProjectActionItems(projectKey: string): Promise<ProjectActionI
               ai.text, ai.assignee, ai.ai_priority, ai.user_priority, ai.due_at
        FROM action_items ai
        JOIN work_items wi ON wi.id = ai.source_item_id
-       WHERE ai.state = 'open'
+       WHERE wi.workspace_id=? AND ai.state = 'open'
          AND (
            wi.source_id = ?
-           OR json_extract(wi.metadata, '$.entity_key') = ?
+           OR CASE WHEN json_valid(wi.metadata) THEN json_extract(wi.metadata,'$.entity_key') END = ?
          )
        ORDER BY COALESCE(ai.user_priority, ai.ai_priority, 'p9') ASC,
                 ai.due_at ASC NULLS LAST
        LIMIT 30`,
     )
-    .all<ProjectActionItem>(`project:${projectKey}`, projectKey);
+    .all<ProjectActionItem>(workspaceId,`project:${projectKey}`, projectKey);
 }
 
 function safeParse<T>(s: string, fallback: T): T {
@@ -147,10 +150,13 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
   const params = await props.params;
   await ensureSchemaAsync();
 
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
   const period = req.nextUrl.searchParams.get('period') || '30d';
   const projectKey = params.key.toUpperCase();
 
-  const baseDetail = await getProjectDetail(projectKey, period);
+  if (!await projectAvailable(workspaceId,projectKey)) return NextResponse.json({error:'Project unavailable'},{status:404});
+  const baseDetail = await getProjectDetail(workspaceId,projectKey, period);
   const detail = baseDetail as Awaited<ReturnType<typeof getProjectDetail>> & {
     anomalies?: ProjectAnomaly[];
     actionItems?: ProjectActionItem[];
@@ -160,8 +166,8 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
 
   // getProjectDetail includes the stored recap. Page reads never enqueue AI.
   const [anomalies, actions, readme, okrs] = await Promise.all([
-    getProjectAnomalies(projectKey), getProjectActionItems(projectKey),
-    getProjectReadme(projectKey), getProjectOKRs(projectKey),
+    getProjectAnomalies(workspaceId,projectKey), getProjectActionItems(workspaceId,projectKey),
+    getProjectReadme(workspaceId,projectKey), getProjectOKRs(workspaceId,projectKey),
   ]);
   detail.anomalies = anomalies;
   detail.actionItems = actions;
@@ -178,7 +184,9 @@ export async function DELETE(_req: NextRequest, props: { params: Promise<{ key: 
   await ensureSchemaAsync();
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
-  const deleted = await deleteProject(projectKey);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
+  const deleted = await deleteProject(workspaceId,projectKey);
   if (!deleted) {
     return NextResponse.json({ error: 'project_not_found' }, { status: 404 });
   }

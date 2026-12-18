@@ -1,3 +1,4 @@
+import { projectStore } from '@/lib/db/stores';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
 import { runConnectorSync } from '@/lib/connectors/sync-runner';
@@ -99,6 +100,7 @@ export const jiraSyncWorkspace = inngest.createFunction(
         itemsSynced: result.itemsSynced,
         itemsUpdated: result.itemsUpdated,
         itemsSkipped: result.itemsSkipped,
+        changedJiraRefs: result.changedJiraRefs ?? [],
         errors: result.errors,
       };
     });
@@ -150,78 +152,16 @@ export const jiraSyncWorkspace = inngest.createFunction(
       return recomputeIsMineForSource(workspaceId, row.auth_user_id, 'jira');
     });
 
-    const projectKeys = await step.run('list-distinct-projects', async () => {
-      const db = getLibsqlDb();
-      const rows = await db
-        .prepare(
-          `SELECT DISTINCT json_extract(metadata, '$.entity_key') AS k
-           FROM work_items
-           WHERE workspace_id=? AND source='jira' AND json_extract(metadata, '$.entity_key') IS NOT NULL`,
-        )
-        .all<{ k: string }>(workspaceId);
-      return rows.map((r) => r.k);
+    const projects = await step.run('changed-projects', () =>
+      projectStore.changedProjects(workspaceId, syncResult.changedJiraRefs));
+    const refreshes = projects.flatMap(({projectKey, hasReadme, hasOkrs}) => {
+      const data = {workspaceId, projectKey};
+      const events = [{name:'workgraph/project.action-items.refresh',data}];
+      if (!hasReadme) events.push({name:'workgraph/project.readme.refresh',data});
+      else if (!hasOkrs) events.push({name:'workgraph/project.okrs.refresh',data});
+      return events;
     });
-
-    if (projectKeys.length > 0) {
-      await step.sendEvent(
-        'fan-out-project-actions',
-        projectKeys.map((projectKey) => ({
-          name: 'workgraph/project.action-items.refresh',
-          data: { projectKey },
-        })),
-      );
-    }
-
-    const readmeNeedingProjects = await step.run('list-projects-without-readme', async () => {
-      const db = getLibsqlDb();
-      const out: string[] = [];
-      for (const projectKey of projectKeys) {
-        const row = await db
-          .prepare(`SELECT readme IS NOT NULL AS has FROM project_summaries WHERE project_key = ?`)
-          .get<{ has: number }>(projectKey);
-        if (!row?.has) out.push(projectKey);
-      }
-      return out;
-    });
-
-    if (readmeNeedingProjects.length > 0) {
-      await step.sendEvent(
-        'fan-out-project-readmes',
-        readmeNeedingProjects.map((projectKey) => ({
-          name: 'workgraph/project.readme.refresh',
-          data: { projectKey },
-        })),
-      );
-    }
-
-    const okrNeedingProjects = await step.run('list-projects-needing-okrs', async () => {
-      const db = getLibsqlDb();
-      const out: string[] = [];
-      for (const projectKey of projectKeys) {
-        const hasReadme = await db
-          .prepare(`SELECT readme IS NOT NULL AS has FROM project_summaries WHERE project_key = ?`)
-          .get<{ has: number }>(projectKey);
-        if (!hasReadme?.has) continue;
-        const hasOkrs = await db
-          .prepare(
-            `SELECT COUNT(*) AS c FROM goals
-             WHERE project_key = ? AND workspace_id = ? AND kind='objective' AND derived_from='ai_okr' AND status='active'`,
-          )
-          .get<{ c: number }>(projectKey, workspaceId);
-        if (hasOkrs && hasOkrs.c === 0) out.push(projectKey);
-      }
-      return out;
-    });
-
-    if (okrNeedingProjects.length > 0) {
-      await step.sendEvent(
-        'fan-out-project-okrs',
-        okrNeedingProjects.map((projectKey) => ({
-          name: 'workgraph/project.okrs.refresh',
-          data: { projectKey },
-        })),
-      );
-    }
+    if (refreshes.length) await step.sendEvent('refresh-changed-projects', refreshes);
 
     const githubSlots = await step.run('list-github-slots', async () => {
       const db = getLibsqlDb();
@@ -255,9 +195,9 @@ export const jiraSyncWorkspace = inngest.createFunction(
       slot,
       sync: syncResult,
       enriched,
-      projectsRefreshed: projectKeys.length,
-      readmesSeeded: readmeNeedingProjects.length,
-      okrsSeeded: okrNeedingProjects.length,
+      projectsRefreshed: projects.length,
+      readmesSeeded: projects.filter(p=>!p.hasReadme).length,
+      okrsSeeded: projects.filter(p=>p.hasReadme && !p.hasOkrs).length,
       trailsFannedOut: githubSlots.length,
     };
   },

@@ -1,3 +1,5 @@
+import {projectAvailable} from '@/lib/project-crud';
+import {getUserWorkspaceId} from '@/lib/active-workspace';
 import { emitWorkspaceEvent } from '@/lib/events/publish';
 /**
  * Bulk ingest endpoint for the local agent's almanac.backlog job to POST
@@ -9,8 +11,7 @@ import { emitWorkspaceEvent } from '@/lib/events/publish';
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { withAuth } from '@workos-inc/authkit-nextjs';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
+import {verifyAgentToken} from '@/lib/agent-auth';
 import {
   ingestBacklogItem,
   isBacklogKind,
@@ -42,14 +43,9 @@ function parseEvidence(raw: unknown): BacklogEvidence | null {
 }
 
 export async function POST(req: NextRequest, props: { params: Promise<{ key: string }> }) {
-  // Allow either an authenticated user OR an agent bearer token. The agent
-  // sends its token via apiFetch; the route is shared with browser-driven
-  // refresh that goes through authkit.
-  const auth = await withAuth().catch(() => ({ user: null }));
-  const hasBearer = !!req.headers.get('authorization');
-  if (!auth.user && !hasBearer) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const workspaceId = req.headers.has('authorization')
+    ? (await verifyAgentToken(req))?.workspaceId : await getUserWorkspaceId();
+  if (!workspaceId) return NextResponse.json({error:'Unauthorized'},{status:401});
 
   let body: IngestBody;
   try {
@@ -63,7 +59,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
 
   const params = await props.params;
   const projectKey = params.key.toUpperCase();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
+  if (!await projectAvailable(workspaceId,projectKey)) return NextResponse.json({error:'Project unavailable'},{status:404});
 
   const incoming = body.items as IncomingItem[];
   let inserted = 0;
@@ -72,7 +68,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
   const errors: string[] = [];
 
   for (const raw of incoming) {
-    if (!isBacklogKind(raw.kind)) {
+    if (!raw || !isBacklogKind(raw.kind)) {
       skipped++;
       continue;
     }
@@ -83,8 +79,6 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
     try {
       const description = typeof raw.description === 'string' ? raw.description : null;
       const evidence = parseEvidence(raw.evidence);
-      // ingestBacklogItem returns the resulting row; we use createdAt vs
-      // updatedAt to distinguish insert vs update.
       const item = await ingestBacklogItem({
         workspaceId,
         projectKey,
@@ -95,14 +89,15 @@ export async function POST(req: NextRequest, props: { params: Promise<{ key: str
         aiGenerated: true,
         evidence,
       });
-      if (item.createdAt === item.updatedAt) inserted++;
-      else updated++;
+      if (item === 'inserted') inserted++;
+      else if (item === 'updated') updated++;
+      else skipped++;
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err));
     }
   }
 
-  await emitWorkspaceEvent(workspaceId, 'backlog.changed');
+  if (inserted || updated) await emitWorkspaceEvent(workspaceId, 'backlog.changed');
   return NextResponse.json({
     ok: true,
     received: incoming.length,

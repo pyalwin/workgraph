@@ -25,8 +25,8 @@ import { ensureSchemaAsync } from '../db/init-schema-async';
 import { getLibsqlDb } from '../db/libsql';
 import { getModel } from '../ai';
 import { getProjectReadme } from './project-readme';
-import { buildProjectItemFilter } from '../project-connectors';
-import { resolveAlmanacWorkspaceId } from '../almanac/workspace-resolver';
+import { projectItemFilters } from '../project-connectors';
+import { projectStore } from '../db/stores';
 
 let _initPromise: Promise<void> | null = null;
 async function ensureInit(): Promise<void> {
@@ -84,24 +84,22 @@ function endOfQuarter(d: Date, addQuarters = 0): string {
   return last.toISOString().slice(0, 10);
 }
 
-async function gatherContext(projectKey: string): Promise<OKRContext | null> {
+async function gatherContext(workspaceId: string, projectKey: string): Promise<OKRContext | null> {
   const db = getLibsqlDb();
 
   const projectRow = await db
-    .prepare(`SELECT title FROM work_items WHERE source='jira' AND source_id = ?`)
-    .get<{ title: string }>(`project:${projectKey}`);
-  const summaryRow = await db
-    .prepare(`SELECT name FROM project_summaries WHERE project_key = ?`)
-    .get<{ name: string }>(projectKey);
-  const projectTitle = projectRow?.title ?? summaryRow?.name ?? null;
+    .prepare(`SELECT title FROM work_items WHERE workspace_id=? AND source='jira' AND source_id = ?`)
+    .get<{ title: string }>(workspaceId, `project:${projectKey}`);
+  const summaryRow = await projectStore.get(workspaceId, projectKey);
+  const projectTitle = projectRow?.title ?? summaryRow?.name ?? projectKey;
   if (!projectTitle) return null;
 
-  const { readme } = await getProjectReadme(projectKey);
+  const { readme } = await getProjectReadme(workspaceId, projectKey);
   if (!readme) return null;
 
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
-  const filter = await buildProjectItemFilter(workspaceId, projectKey);
-  const filterWi = await buildProjectItemFilter(workspaceId, projectKey, 'wi');
+  const byAlias = await projectItemFilters(workspaceId, projectKey);
+  const filter = byAlias();
+  const filterWi = byAlias('wi');
 
   const tickets = await db
     .prepare(
@@ -276,11 +274,12 @@ async function persist(workspaceId: string, projectKey: string, projectName: str
 }
 
 export async function generateProjectOKRs(
+  workspaceId: string,
   projectKey: string,
 ): Promise<{ ok: true; objectives: number; keyResults: number } | { ok: false; reason: string }> {
   await ensureInit();
 
-  const ctx = await gatherContext(projectKey);
+  const ctx = await gatherContext(workspaceId, projectKey);
   if (!ctx) return { ok: false, reason: 'project README missing — generate it first' };
   if (ctx.ticketLines.length === 0) return { ok: false, reason: 'no tickets in project' };
 
@@ -288,7 +287,9 @@ export async function generateProjectOKRs(
   let result: OKRs;
   try {
     const { object } = await generateObject({
-      model: getModel('extract'),
+      model: getModel('extract', workspaceId),
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(45_000),
       maxOutputTokens: 2000,
       system,
       schema: OKRSchema,
@@ -299,7 +300,6 @@ export async function generateProjectOKRs(
     return { ok: false, reason: (err as Error).message };
   }
 
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
   const persisted = await persist(workspaceId, projectKey, ctx.projectName, result);
   return {
     ok: true,
@@ -328,10 +328,9 @@ export interface ProjectKeyResult {
   derived_from: string;
 }
 
-export async function getProjectOKRs(projectKey: string): Promise<ProjectOKR[]> {
+export async function getProjectOKRs(workspaceId: string, projectKey: string): Promise<ProjectOKR[]> {
   await ensureInit();
   const db = getLibsqlDb();
-  const workspaceId = await resolveAlmanacWorkspaceId(projectKey);
   const objectives = await db
     .prepare(
       `SELECT id, name, description, ai_confidence, derived_from
@@ -349,16 +348,12 @@ export async function getProjectOKRs(projectKey: string): Promise<ProjectOKR[]> 
 
   if (objectives.length === 0) return [];
 
-  const krSql = `SELECT id, name, description, target_metric, target_value, target_at,
-            ai_confidence, derived_from
-     FROM goals
-     WHERE parent_id = ? AND workspace_id = ? AND kind = 'key_result' AND status = 'active'
-     ORDER BY created_at ASC`;
-
-  const out: ProjectOKR[] = [];
-  for (const o of objectives) {
-    const krs = await db.prepare(krSql).all<{
+  const keyResults = await db.prepare(`SELECT id,parent_id,name,description,target_metric,target_value,target_at,
+      ai_confidence,derived_from FROM goals
+    WHERE workspace_id=? AND project_key=? AND kind='key_result' AND status='active'
+    ORDER BY created_at ASC`).all<{
       id: string;
+      parent_id: string;
       name: string;
       description: string | null;
       target_metric: string | null;
@@ -366,7 +361,16 @@ export async function getProjectOKRs(projectKey: string): Promise<ProjectOKR[]> 
       target_at: string | null;
       ai_confidence: number | null;
       derived_from: string;
-    }>(o.id, workspaceId);
+    }>(workspaceId,projectKey);
+  const byParent = new Map<string,typeof keyResults>();
+  for (const kr of keyResults) {
+    const children = byParent.get(kr.parent_id) ?? [];
+    children.push(kr);
+    byParent.set(kr.parent_id,children);
+  }
+  const out: ProjectOKR[] = [];
+  for (const o of objectives) {
+    const krs = byParent.get(o.id) ?? [];
     out.push({
       id: o.id,
       title: o.name,

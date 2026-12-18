@@ -85,7 +85,11 @@ The graph adapter scopes the time window, author, explicit references, shared en
 
 ## Settings batches and project reads
 
-Project detail GET requests display the stored recap, README and objectives. They never dispatch regeneration or fall back to a model on a cache miss. Explicit refresh buttons and integration change events remain available. The legacy project registry is still keyed globally. Verify project ownership before exposing that workflow to multiple customers.
+Project detail GET requests display the stored recap, README and objectives. They never dispatch regeneration or fall back to a model on a cache miss. Explicit refresh buttons and integration change events remain available. Migration 008 keys projects by workspace and project key. Workers require the workspace ID and verify the project before generation. Unverified historical summaries remain separate. Audit previously inferred Jira bindings and drain legacy events before enabling the new workers.
+
+Jira ingestion records changed project references, including both sides of a project move. The worker resolves them to project keys within that workspace and sends a batch of applicable refreshes. Unchanged imports skip the fan-out. Attaching an identical binding skips regeneration. Repository analysis is sent only when the optional self-hosted worker is enabled. Backlog imports verify the session or agent identity, preserve scoped historical IDs and publish only on changes.
+
+Run `npx tsx --test scripts/test-projects.ts` for duplicate keys, ignored replays, conflicting bindings, a forged bearer, one-query list reads and transactional rollback. Deleting the registry entry retains imported work. Raw Jira projects can still appear through those source records until the source data is removed.
 
 In Settings → Advanced, **Process batch** requests classification of up to ten pending imported records. It does not fetch new connector data or generate project recaps. The server chooses the authenticated workspace, skips synthetic pipeline records and stores one active run per workspace. Duplicate clicks share the pending run. An empty request sends no event and changes no rows.
 

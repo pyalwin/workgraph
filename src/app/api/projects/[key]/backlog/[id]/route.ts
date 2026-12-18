@@ -1,6 +1,6 @@
+import {ownedWorkspaceId} from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
-import { resolveAlmanacWorkspaceId } from '@/lib/almanac/workspace-resolver';
 import {
   deleteBacklogItem,
   isBacklogKind,
@@ -32,9 +32,10 @@ export async function PATCH(
   }
 
   const params = await props.params;
-  const workspaceId = await resolveAlmanacWorkspaceId(params.key);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
 
-  const patch: Parameters<typeof updateBacklogItem>[2] = {};
+  const patch: Parameters<typeof updateBacklogItem>[3] = {};
   if (body.state !== undefined) {
     if (!isBacklogState(body.state)) return NextResponse.json({ error: 'invalid_state' }, { status: 400 });
     patch.state = body.state;
@@ -48,7 +49,7 @@ export async function PATCH(
     patch.description = typeof body.description === 'string' ? body.description : null;
   }
 
-  const item = await updateBacklogItem(workspaceId, params.id, patch);
+  const item = await updateBacklogItem(workspaceId, params.key, params.id, patch);
   if (!item) return NextResponse.json({ error: 'not_found' }, { status: 404 });
   return NextResponse.json({ ok: true, item });
 }
@@ -61,8 +62,9 @@ export async function DELETE(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const params = await props.params;
-  const workspaceId = await resolveAlmanacWorkspaceId(params.key);
-  const removed = await deleteBacklogItem(workspaceId, params.id);
+  const workspaceId = await ownedWorkspaceId(user.id);
+  if (!workspaceId) return NextResponse.json({error:'Workspace unavailable'},{status:403});
+  const removed = await deleteBacklogItem(workspaceId, params.key, params.id);
   if (!removed) return NextResponse.json({ error: 'not_found' }, { status: 404 });
   return NextResponse.json({ ok: true });
 }
