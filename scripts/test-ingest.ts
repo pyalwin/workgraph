@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { jiraEnrichmentStore } from '../src/lib/db/stores';
 import { getLibsqlDb } from '../src/lib/db/libsql';
-import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
 import { existingItemsSql, linkSql } from '../src/lib/db/libsql-ingest';
 import { ingestItems, ingestLinks } from '../src/lib/sync/ingest';
 import { enrichItemFully } from '../src/lib/sync/enrich-rich';
@@ -10,7 +10,7 @@ import type { WorkItemInput } from '../src/lib/sync/types';
 
 test('Jira replays preserve derived flags, paid work is bounded and only committed changes create history', async (t) => {
   process.env.DATABASE_URL = 'file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
   await db.exec(`

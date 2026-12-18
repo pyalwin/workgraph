@@ -3,14 +3,17 @@ import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {ensureSchemaAsync,_resetSchemaInitForTests} from '../src/lib/db/init-schema-async';
+import {verifyIndexes} from './verify-indexes';
+import {ensureSchemaAsync,prepareSchemaAsync,_resetSchemaInitForTests} from '../src/lib/db/init-schema-async';
 import {matchSql} from '../src/lib/db/libsql-custom';
 
 test('application DDL stays in versioned migrations',()=>{
   const ddl=/\b(?:create\s+(?:unique\s+)?(?:table|index|trigger|view)|alter\s+table|drop\s+(?:table|index|trigger|view))\s+(?:if\b|[a-z_]+\s*(?:\(|on\b|add\b|rename\b|;)|["`$])/i;
   for(const file of readdirSync('src',{recursive:true,encoding:'utf8'})){
     if(!/\.[jt]sx?$/.test(file)||['lib/db/init-schema-async.ts','lib/schema.ts'].includes(file)) continue;
-    assert.equal(ddl.test(readFileSync('src/'+file,'utf8')),false,file);
+    const code=readFileSync('src/'+file,'utf8');
+    assert.equal(ddl.test(code),false,file);
+    assert.doesNotMatch(code,/\bprepareSchemaAsync\b/,file);
   }
 });
 
@@ -25,7 +28,7 @@ const planChecks:Record<string,[string,string[],string]>={
 
 test('schema contract, versioned upgrades, foreign keys and indexed tenant queries',async t=>{
   process.env.DATABASE_URL='file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db=getLibsqlDb();
   t.after(()=>db.raw.close());
   const catalog=async()=>Object.fromEntries((await db.prepare(`SELECT type,name,sql FROM sqlite_master
@@ -37,7 +40,14 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
   if(process.env.WRITE_SCHEMA==='1' && !process.env.CI) writeFileSync(snapshot,serialized);
   assert.equal(readFileSync(snapshot,'utf8')===serialized,true,'Schema drift. Review DDL, bump version and run npm run schema:snapshot');
   assert.ok(readFileSync(review,'utf8').includes(version));
-  assert.ok(readFileSync('scripts/prepare-schema.ts','utf8').includes(version));
+  if (!process.env.WRITE_SCHEMA) {
+    await verifyIndexes(db);
+    await db.exec('DROP INDEX idx_entities_type; CREATE INDEX idx_entities_type ON entities(metadata)');
+    await assert.rejects(verifyIndexes(db),/idx_entities_type/);
+    await db.exec('DROP INDEX idx_entities_type');
+    await assert.rejects(verifyIndexes(db),/idx_entities_type/);
+    await db.exec(schema['index idx_entities_type']);
+  }
   const base=process.env.SCHEMA_BASE;
   if(base && !/^0+$/.test(base)){
     assert.match(base,/^[0-9a-f]{40}$/);
@@ -72,16 +82,19 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     CREATE UNIQUE INDEX legacy_names ON tags(name,category);
     INSERT INTO tags(id,name,category,workspace_id) VALUES ('legacy','Unknown','topic',NULL);`);
   _resetSchemaInitForTests();
-  await assert.rejects(ensureSchemaAsync(),/offline backup/);
+  const beforeCheck=await catalog();
+  await assert.rejects(ensureSchemaAsync(),/prepare-schema/);
+  assert.deepEqual(await catalog(),beforeCheck);
+  await assert.rejects(prepareSchemaAsync(),/offline backup/);
   assert.deepEqual(await db.prepare('SELECT version FROM workgraph_migrations').all(),[{version:'008-workspace-projects'}]);
   await db.exec(`DROP INDEX legacy_names;
     CREATE UNIQUE INDEX uniq_tags_workspace_name_category ON tags(workspace_id,name,category) WHERE category='goal'`);
   _resetSchemaInitForTests();
-  await assert.rejects(ensureSchemaAsync(),/Unexpected definition/);
+  await assert.rejects(prepareSchemaAsync(),/Unexpected definition/);
   assert.deepEqual(await db.prepare('SELECT version FROM workgraph_migrations').all(),[{version:'008-workspace-projects'}]);
   await db.exec('DROP INDEX uniq_tags_workspace_name_category');
   _resetSchemaInitForTests();
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   assert.deepEqual(await catalog(),schema);
   assert.deepEqual(await db.prepare('SELECT workspace_id FROM tags').all(),[{workspace_id:null}]);
   await db.exec(`DROP TABLE workspace_projects;
@@ -89,7 +102,7 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     INSERT INTO workgraph_migrations(version) VALUES ('007-manual-sync');
     INSERT INTO project_summaries(project_key,name) VALUES ('XYZ','Unassigned');`);
   _resetSchemaInitForTests();
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   assert.deepEqual(await catalog(),schema);
   assert.deepEqual(await db.prepare('SELECT * FROM workspace_projects').all(),[]);
   assert.deepEqual(await db.prepare('SELECT name FROM project_summaries').all(),[{name:'Unassigned'}]);
@@ -99,7 +112,7 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     INSERT INTO workspace_connector_configs(id,workspace_id,slot,source,server_id,transport)
     VALUES ('a','unknown','one','jira','server','stdio')`);
   _resetSchemaInitForTests();
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   assert.deepEqual(await db.prepare('SELECT * FROM project_connectors').all(),[]);
   assert.deepEqual(await db.prepare('SELECT * FROM workspace_projects').all(),[]);
   assert.deepEqual(await db.prepare('SELECT created_via FROM project_summaries').all(),[{created_via:null}]);
@@ -108,7 +121,7 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     INSERT INTO workgraph_migrations(version) VALUES ('006-custom-rows');
     INSERT INTO workspace_config(id,auth_user_id) VALUES ('pilot','owner');`);
   _resetSchemaInitForTests();
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   assert.deepEqual(await catalog(),schema);
   assert.deepEqual(await db.prepare("SELECT id FROM workspace_config WHERE auth_user_id='owner'").all(),[{id:'pilot'}]);
   assert.deepEqual(await db.prepare('SELECT * FROM workspace_sync_runs').all(),[]);
@@ -118,7 +131,7 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     INSERT INTO workgraph_migrations(version) VALUES ('005-dashboard-indexes');
     CREATE TABLE deals(id TEXT); INSERT INTO deals VALUES ('unassigned');`);
   _resetSchemaInitForTests();
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   assert.deepEqual(await db.prepare('SELECT * FROM deals').all(),[{id:'unassigned'}]);
   assert.deepEqual(await db.prepare('SELECT * FROM custom_rows').all(),[]);
   const upgraded=await catalog();

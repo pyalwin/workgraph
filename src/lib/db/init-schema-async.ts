@@ -899,22 +899,42 @@ async function backfillWorkspaceScopedTables(db: ReturnType<typeof getLibsqlDb>)
   for (const sql of statements) await db.exec(sql);
 }
 
-export async function ensureSchemaAsync(): Promise<void> {
+export const SCHEMA_VERSION = '009-workspace-labels';
+
+// Requests and background events may check readiness but never migrate.
+// A rejected check is not cached, so preparation can be retried separately.
+export function ensureSchemaAsync(): Promise<void> {
+  return checkSchema(false);
+}
+
+// Called by offline release tooling and disposable test fixtures only.
+export function prepareSchemaAsync(): Promise<void> {
+  return checkSchema(true);
+}
+
+async function checkSchema(allowMigration: boolean): Promise<void> {
   if (_initPromise) return _initPromise;
   _initPromise = (async () => {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '009-workspace-labels';
+    const version = SCHEMA_VERSION;
     let previous: string | undefined;
     try {
       const applied = await db.prepare(
-        "SELECT version FROM workgraph_migrations WHERE version IN (?, '008-workspace-projects', '007-manual-sync', '006-custom-rows', '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
-      ).get<{version: string}>(version);
+        'SELECT version FROM workgraph_migrations ORDER BY version DESC LIMIT 1',
+      ).get<{version: string}>();
       if (applied?.version === version) return;
       previous = applied?.version;
     } catch (error) {
       if (!/no such table: (main\.)?workgraph_migrations/i.test(String(error))) throw error;
+    }
+    if (!allowMigration) {
+      throw new Error('Database schema is not ready. Run scripts/prepare-schema.ts before routing traffic.');
+    }
+    if (previous && !['008-workspace-projects', '007-manual-sync', '006-custom-rows',
+      '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership'].includes(previous)) {
+      throw new Error('Unrecognized database version. Review migration history before proceeding.');
     }
     // SQLite cannot remove a table UNIQUE constraint in place. Never
     // rebuild tables with inbound foreign keys on an application request.

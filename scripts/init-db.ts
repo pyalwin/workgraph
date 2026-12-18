@@ -1,9 +1,15 @@
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
+import { getLibsqlDb } from '../src/lib/db/libsql';
+import { verifyIndexes } from './verify-indexes';
 import { initSchema } from '../src/lib/schema';
 import { getDb } from '../src/lib/db';
 import { seedWorkspaceConfig } from '../src/lib/workspace-config';
 
 async function main() {
   console.log('Initializing database...');
+  // Bootstrap shared tables before the legacy local vector extensions.
+  await prepareSchemaAsync();
+  await verifyIndexes(getLibsqlDb());
   initSchema();
   await seedWorkspaceConfig();
 

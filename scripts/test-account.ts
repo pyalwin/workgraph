@@ -1,13 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {getLibsqlDb} from '../src/lib/db/libsql';
 import {ingestItems} from '../src/lib/sync/ingest';
 import {deleteUserAccount} from '../src/lib/account';
 
 test('account deletion rolls back, isolates owners and retries WorkOS', async t => {
   process.env.DATABASE_URL = 'file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
   await db.exec("INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob')");

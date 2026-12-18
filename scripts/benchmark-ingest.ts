@@ -1,10 +1,10 @@
 import { ingestItems, ingestLinks } from '../src/lib/sync/ingest';
-import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { mock } from 'node:test';
 async function run() {
   process.env.DATABASE_URL = 'file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   await db.exec(
     "INSERT INTO workspace_config(id,auth_user_id) VALUES ('w','u'); INSERT INTO workspace_user_aliases(id,workspace_id,auth_user_id,source,alias) VALUES ('alias','w','u','auth','member')",

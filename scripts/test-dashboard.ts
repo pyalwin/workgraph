@@ -1,3 +1,4 @@
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createWorkspaceConfig} from '../src/lib/workspace-config';
@@ -8,6 +9,7 @@ import {coalesce} from '../src/lib/events/coalesce';
 
 test('dashboard reads one workspace in one read-only batch without alias writes', async t => {
   process.env.DATABASE_URL = 'file::memory:';
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(()=>db.raw.close());
   const user = {id:'a',firstName:'Ada',lastName:'Lovelace',email:'ada@example.com'};

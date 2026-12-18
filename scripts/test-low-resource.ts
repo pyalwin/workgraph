@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { getLibsqlDb } from '../src/lib/db/libsql';
-import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
 import { chunkAllPending } from '../src/lib/chunking';
 import { saveOAuthToken } from '../src/lib/connectors/oauth-tokens';
 import { runDirectConnector } from '../src/lib/connectors/direct-runner';
@@ -12,7 +12,7 @@ import { gdriveConnector } from '../src/lib/connectors/adapters/gdrive';
 
 test('Google paging and safe checkpointing', async t => {
   Object.assign(process.env, { DATABASE_URL: 'file::memory:', WORKGRAPH_SECRET_KEY: randomBytes(32).toString('hex') });
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   await saveOAuthToken({ workspaceId: 'a', source: 'google', accessToken: 'fixture' });
   let replies: Array<object | number> = [];
   const urls: URL[] = [];
@@ -45,7 +45,7 @@ test('Google paging and safe checkpointing', async t => {
 });
 
 test('empty items do not starve future batches and embeddings use bounded reads', async t => {
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   await db.exec(`INSERT INTO work_items(id,source,source_id,item_type,title,created_at)
     VALUES ('one','manual','one','note','brief','2025-06-01')`);

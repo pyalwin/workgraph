@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {customStore} from '../src/lib/db/stores';
 import {insertCustomRow, updateCustomRow, deleteCustomRow, listCustomRows} from '../src/lib/custom-tables';
 import {syncPipelineRowToGraph, rebuildPipelineMatchesAndGraph} from '../src/lib/pipelines/graph-sync';
@@ -10,7 +10,7 @@ import type {CustomTableConfig} from '../src/lib/workspace-config';
 
 test('custom rows, matching, rebuild, replay and removal stay inside the owner',async t=>{
   process.env.DATABASE_URL='file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db=getLibsqlDb();
   t.after(()=>db.raw.close());
   const schema:CustomTableConfig={id:'deals',label:'Deals',columns:[

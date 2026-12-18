@@ -4,7 +4,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {dashboardSnapshot} from '../src/lib/dashboard';
 import {ownedWorkspaceId} from '../src/lib/active-workspace';
 
@@ -13,7 +13,7 @@ async function run() {
   process.env.DATABASE_URL = 'file:' + join(dir,'test.db');
   const db = getLibsqlDb();
   try {
-    await ensureSchemaAsync();
+    await prepareSchemaAsync();
     const start = performance.now();
     await db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
       INSERT INTO workspace_config(id,auth_user_id) SELECT 'w'||i,'u'||i FROM n`);

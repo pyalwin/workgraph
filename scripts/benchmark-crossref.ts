@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {mock} from 'node:test';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {getLibsqlDb} from '../src/lib/db/libsql';
 import {createLinksForItem} from '../src/lib/crossref';
 
 async function run(){
   process.env.DATABASE_URL='file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db=getLibsqlDb();
   try {
     await db.exec(`INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob');

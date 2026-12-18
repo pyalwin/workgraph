@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { connectorTransportAllowed, localConnectorsAllowed } from '../src/lib/connectors/transport-policy';
 import { connectMCP, resolveServerConfig } from '../src/lib/connectors/mcp-client';
@@ -9,7 +9,7 @@ test('hosted connections use only their provider and never inherit a local comma
   process.env.DATABASE_URL = 'file::memory:';
   process.env.VERCEL = '1';
   process.env.WORKGRAPH_LOCAL_CONNECTORS = 'true';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
   assert.equal(localConnectorsAllowed(), false);

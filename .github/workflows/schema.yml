@@ -17,3 +17,9 @@ jobs:
       - run: npm run test:hosted
         env:
           SCHEMA_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      - name: Verify release preparation and repeatability
+        env:
+          DATABASE_URL: file:${{ runner.temp }}/workgraph-contract.db
+        run: |
+          npx tsx scripts/prepare-schema.ts
+          npx tsx scripts/prepare-schema.ts

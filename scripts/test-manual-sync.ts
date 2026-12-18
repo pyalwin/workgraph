@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {manualSyncStore as store} from '../src/lib/db/stores';
 import {requestManualSync,processManualItem,finishManualSync,type ManualRun} from '../src/lib/sync/manual';
 import {enrichPendingItem} from '../src/lib/sync/enrich';
@@ -16,7 +16,7 @@ test('project reads and the Settings request cannot run model jobs inline',()=>{
 
 test('manual run deduplicates clicks, rejects stale events, retries failures and skips completed items',async t=>{
   process.env.DATABASE_URL='file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db=getLibsqlDb();
   t.after(()=>db.raw.close());
   await db.exec(`INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob');
@@ -47,7 +47,9 @@ test('manual run deduplicates clicks, rejects stale events, retries failures and
   assert.equal(model.mock.callCount(),1);
   assert.equal(link.mock.callCount(),1);
   assert.deepEqual(await db.prepare('SELECT tag_id FROM item_tags ORDER BY tag_id').all(),
-    [{tag_id:'a:entity:vendor'},{tag_id:'a:topic:local'},{tag_id:'ga'}]);
+    [{tag_id:'a:entity:vendor'},{tag_id:'a:topic:foreign'},{tag_id:'a:topic:local'},{tag_id:'ga'}]);
+  assert.deepEqual(await db.prepare("SELECT id,workspace_id FROM tags WHERE name='foreign' ORDER BY workspace_id").all(),
+    [{id:'a:topic:foreign',workspace_id:'a'},{id:'tb',workspace_id:'b'}]);
   assert.equal(await processManualItem(first,1,async()=>{throw new Error('fixture');},link),'failed');
   await finishManualSync(first,1,1,metrics);
   assert.equal(metrics.mock.callCount(),1);

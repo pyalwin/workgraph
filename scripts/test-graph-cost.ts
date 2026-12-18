@@ -1,7 +1,7 @@
 import {mailStore} from '../src/lib/db/stores';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {getLibsqlDb} from '../src/lib/db/libsql';
 import {createLinksForItem} from '../src/lib/crossref';
 import {ingestItems} from '../src/lib/sync/ingest';
@@ -11,7 +11,7 @@ import {persistGmailClassification} from '../src/lib/enrichment/gmail';
 
 test('bounded graph reads, scoped signals, normalized replay and Gmail completion', async t=>{
   process.env.DATABASE_URL='file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db=getLibsqlDb();
   t.after(()=>db.raw.close());
   await db.exec(`INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob');

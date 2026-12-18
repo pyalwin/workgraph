@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict';
 import {mock} from 'node:test';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {dashboardSnapshot} from '../src/lib/dashboard';
 
 async function benchmark() {
   process.env.DATABASE_URL = 'file::memory:';
   const db = getLibsqlDb();
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const startWrite = performance.now();
   await db.exec(`
     WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<50000)

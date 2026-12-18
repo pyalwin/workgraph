@@ -1,13 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ensureSchemaAsync} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync} from '../src/lib/db/init-schema-async';
 import {getLibsqlDb} from '../src/lib/db/libsql';
 import {allowLocalRanking, searchChunks} from '../src/lib/embeddings/embed';
 import {searchItems} from '../src/lib/embeddings/search-items';
 
 test('100 search candidates use one metadata query, isolate tenants and keep the best chunk', async t => {
   process.env.DATABASE_URL = 'file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(()=>db.raw.close());
   await db.exec(`

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureSchemaAsync, _resetSchemaInitForTests } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync, ensureSchemaAsync, _resetSchemaInitForTests } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { ownedWorkspaceId } from '../src/lib/active-workspace';
 
@@ -12,7 +12,9 @@ test('fresh install, cold restart and agent ownership', async (t) => {
   const { hashToken, verifyAgentToken } = await import('../src/lib/agent-auth');
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
-  await Promise.all([ensureSchemaAsync(), ensureSchemaAsync()]);
+  await assert.rejects(ensureSchemaAsync(), /prepare-schema/);
+  assert.deepEqual(await db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all(), []);
+  await Promise.all([prepareSchemaAsync(), prepareSchemaAsync()]);
   await db.exec(`
     INSERT INTO workspace_config(id,auth_user_id) VALUES ('alpha','alice'), ('beta','bob'), ('legacy',NULL);
     INSERT INTO agent_jobs(id,workspace_id,kind,next_retry_at) VALUES ('job','alpha','noop',NULL);
@@ -24,7 +26,7 @@ test('fresh install, cold restart and agent ownership', async (t) => {
   _resetSchemaInitForTests();
   const execute = t.mock.method(db.raw, 'execute');
   const batch = t.mock.method(db.raw, 'batch');
-  await ensureSchemaAsync();
+  await Promise.all([ensureSchemaAsync(), ensureSchemaAsync()]);
   assert.equal(execute.mock.callCount(), 1);
   assert.equal(batch.mock.callCount(), 0);
   assert.equal(await ownedWorkspaceId('alice'), 'alpha');

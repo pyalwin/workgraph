@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { scanInputs } from '../src/lib/db/libsql-anomalies';
 import { anomalyStore as store } from '../src/lib/db/stores';
@@ -14,7 +14,7 @@ import { jiraEnrichmentStore } from '../src/lib/db/stores';
 
 test('one indexed scan isolates overlapping projects, skips replay writes and preserves independent findings', async (t) => {
   process.env.DATABASE_URL = 'file::memory:';
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
   await db.exec(`

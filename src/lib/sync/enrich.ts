@@ -150,8 +150,8 @@ function normalizeEnum<T extends string>(value: unknown, allowed: ReadonlyArray<
   return hit ?? null;
 }
 
-// Legacy tags have global name uniqueness. Never attach another owner's tag
-// if an insert collides. Goal references must also belong to this workspace.
+// Resolve labels by the owning workspace, including pre-existing tag IDs.
+// Goal references must also belong to this workspace.
 async function storeTags(workspaceId:string,itemId:string,result:EnrichmentResult) {
   const db=getLibsqlDb();
   const tags = [

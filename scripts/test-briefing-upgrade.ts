@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {ensureSchemaAsync, _resetSchemaInitForTests} from '../src/lib/db/init-schema-async';
+import {prepareSchemaAsync, ensureSchemaAsync, _resetSchemaInitForTests} from '../src/lib/db/init-schema-async';
 
 test('upgrade preserves only verified check times and leaves cold starts read-only', async t => {
   process.env.DATABASE_URL = 'file::memory:';
@@ -17,13 +17,13 @@ test('upgrade preserves only verified check times and leaves cold starts read-on
     CREATE TABLE google_briefings(status TEXT, checked_at INTEGER);
     INSERT INTO google_briefings VALUES ('ready',10),('budget',11),('error',12),('pending',NULL);
   `);
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const rows = await db.prepare('SELECT last_success_at,manual_at FROM google_briefings ORDER BY rowid')
     .all<{last_success_at:number|null; manual_at:number|null}>();
   assert.deepEqual(rows.map(r => r.last_success_at), [10,null,null,null]);
   assert.ok(rows.every(r => r.manual_at === null));
   _resetSchemaInitForTests();
   const execute = t.mock.method(db.raw, 'execute');
-  await ensureSchemaAsync();
+  await Promise.all([ensureSchemaAsync(), ensureSchemaAsync()]);
   assert.equal(execute.mock.callCount(), 1);
 });

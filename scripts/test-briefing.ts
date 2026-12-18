@@ -6,7 +6,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomBytes } from 'node:crypto';
-import { ensureSchemaAsync } from '../src/lib/db/init-schema-async';
+import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
 import { getLibsqlDb } from '../src/lib/db/libsql';
 import { decrypt } from '../src/lib/crypto';
 import { manualCooldownMs, requestBriefingRefresh, registerWatch, connectBriefing, disconnect, refreshBriefing } from '../src/lib/briefing/service';
@@ -23,7 +23,7 @@ test('Google briefing lifecycle with isolated test data', async t => {
     GOOGLE_PUSH_SUBSCRIPTION: 'test', GOOGLE_PUSH_SERVICE_ACCOUNT: 'test', AI_GATEWAY_API_KEY: 'test',
     WORKGRAPH_LEGACY_MAIL_WORKSPACE: 'a',
   });
-  await ensureSchemaAsync();
+  await prepareSchemaAsync();
   const db = getLibsqlDb();
   t.after(() => db.raw.close());
   await db.exec("INSERT INTO workspace_config(id,auth_user_id) VALUES ('a','alice'),('b','bob')");

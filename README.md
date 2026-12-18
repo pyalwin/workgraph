@@ -130,6 +130,10 @@ OAUTH_REDIRECT_BASE_URL=http://localhost:3000
 
 ### 3. Initialize the database
 
+For hosted libSQL, set `DATABASE_URL` and the Turso token in the release environment. Run `npx tsx scripts/prepare-schema.ts` before starting web or worker processes. A missing or mismatched managed index blocks release. Existing databases with global item or label uniqueness require the [offline upgrade](docs/rule-101.md#upgrade-an-existing-sqlite-export) first. Always test on a separate copy.
+
+For a new local database with legacy vector support, use the local initializer.
+
 ```bash
 bun scripts/init-db.ts
 ```
