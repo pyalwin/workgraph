@@ -13,7 +13,7 @@
  */
 
 import { prepareSchemaAsync } from '../src/lib/db/init-schema-async';
-import { verifyIndexes } from './verify-indexes';
+import { verifySchema } from './verify-schema';
 import { getLibsqlDb, isCloudUrl } from '../src/lib/db/libsql';
 
 async function main() {
@@ -27,7 +27,7 @@ async function main() {
   await prepareSchemaAsync();
 
   const db = getLibsqlDb();
-  await verifyIndexes(db);
+  await verifySchema(db);
   const tables = await db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
     .all<{ name: string }>();

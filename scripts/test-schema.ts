@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {getLibsqlDb} from '../src/lib/db/libsql';
-import {verifyIndexes} from './verify-indexes';
+import {verifySchema} from './verify-schema';
 import {ensureSchemaAsync,prepareSchemaAsync,_resetSchemaInitForTests} from '../src/lib/db/init-schema-async';
 import {matchSql} from '../src/lib/db/libsql-custom';
 
@@ -42,11 +42,11 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
   assert.equal(readFileSync(snapshot,'utf8')===serialized,true,'Schema drift. Review DDL, bump version and run npm run schema:snapshot');
   assert.ok(readFileSync(review,'utf8').includes(version));
   if (!process.env.WRITE_SCHEMA) {
-    await verifyIndexes(db);
+    await verifySchema(db);
     await db.exec('DROP INDEX idx_entities_type; CREATE INDEX idx_entities_type ON entities(metadata)');
-    await assert.rejects(verifyIndexes(db),/idx_entities_type/);
+    await assert.rejects(verifySchema(db),/idx_entities_type/);
     await db.exec('DROP INDEX idx_entities_type');
-    await assert.rejects(verifyIndexes(db),/idx_entities_type/);
+    await assert.rejects(verifySchema(db),/idx_entities_type/);
     await db.exec(schema['index idx_entities_type']);
   }
   const base=process.env.SCHEMA_BASE;
