@@ -1,3 +1,4 @@
+import {parseEmailAddress} from '../enrichment/address';
 import { v4 as uuid } from 'uuid';
 import { ensureSchemaAsync } from '../db/init-schema-async';
 import { getLibsqlDb } from '../db/libsql';
@@ -54,7 +55,7 @@ export async function ingestLinks(
   return { inserted, skipped };
 }
 
-export async function ingestItems(items: WorkItemInput[], workspaceId = 'default', changedIds?: Set<string>): Promise<SyncResult> {
+export async function ingestItems(items: WorkItemInput[], workspaceId = 'default', changesOut?: Set<string> | Map<string,WorkItemInput>): Promise<SyncResult> {
   await ensureInit();
   const db = getLibsqlDb();
 
@@ -66,8 +67,16 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
     errors: [],
   };
 
-  for (const item of items) {
+  for (const input of items) {
     try {
+      // Normalize before comparing with the previous enriched Gmail record.
+      const item = input.source==='gmail'
+        ? {...input,author:parseEmailAddress(input.author)?.email ?? input.author}
+        : input;
+      const changed = (id:string) => {
+        if (changesOut instanceof Map) changesOut.set(id,item);
+        else changesOut?.add(id);
+      };
       const existing = (await db
         .prepare(
           'SELECT id, title, body, status, priority, author, url, metadata FROM work_items WHERE workspace_id = ? AND source = ? AND source_id = ?',
@@ -109,7 +118,7 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
             item.created_at,
             item.updated_at,
           );
-        changedIds?.add(id);
+        changed(id);
         result.itemsSynced++;
       } else {
         const incoming = {
@@ -143,14 +152,14 @@ export async function ingestItems(items: WorkItemInput[], workspaceId = 'default
               item.source,
               item.source_id,
             );
-          changedIds?.add(existing.id);
+          changed(existing.id);
           result.itemsUpdated++;
         } else {
           result.itemsSkipped++;
         }
       }
     } catch (err: any) {
-      result.errors.push(`${item.source_id}: ${err.message}`);
+      result.errors.push(`${input.source_id}: ${err.message}`);
     }
   }
 

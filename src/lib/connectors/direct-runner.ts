@@ -186,23 +186,16 @@ export async function runDirectConnector(
     };
   }
 
-  const changedIds = new Set<string>();
-  const result = await ingestItems(collected, opts.workspaceId, changedIds);
+  const changed = new Map<string,WorkItemInput>();
+  const result = await ingestItems(collected, opts.workspaceId, changed);
 
-  // Pipeline-link matching for founder-preset workspaces. Failures must NOT
-  // fail the ingest. (Phase D, spec 4.3)
-  try {
-    await persistPipelineLinksForItems(
-      opts.workspaceId,
-      collected.map((i) => ({
-        source: i.source,
-        source_id: i.source_id,
-        title: i.title,
-        metadata: i.metadata,
-      })),
-    );
-  } catch (err: any) {
-    log(`pipeline matching skipped: ${err?.message || String(err)}`);
+  // Only committed changes can wake pipeline matching and Gmail classification.
+  if (opts.workspaceId && changed.size) {
+    try {
+      await persistPipelineLinksForItems(opts.workspaceId, [...changed.values()]);
+    } catch (err: any) {
+      log(`pipeline matching skipped: ${err?.message || String(err)}`);
+    }
   }
 
   if (pendingLinks.length > 0) {
@@ -226,7 +219,7 @@ export async function runDirectConnector(
     try {
       let processed = 0;
       let crossLinks = 0;
-      for (const id of changedIds) {
+      for (const id of changed.keys()) {
         try {
           crossLinks += await createLinksForItem(id);
           processed++;

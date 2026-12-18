@@ -55,28 +55,8 @@ const GMAIL_CATEGORIES = [
 
 type GmailCategory = (typeof GMAIL_CATEGORIES)[number];
 
-interface ParsedAddress {
-  email: string;
-  name: string | null;
-}
-
-/**
- * Parse "Name <email@x.com>" / "<email@x.com>" / "email@x.com" → ParsedAddress.
- * Lowercases the email and trims angle-bracket quoting. Returns null for
- * unparseable input.
- */
-export function parseEmailAddress(raw: string | null | undefined): ParsedAddress | null {
-  if (!raw) return null;
-  const s = raw.trim();
-  if (!s) return null;
-  const angle = s.match(/^(.*?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
-  if (angle) {
-    const name = angle[1].replace(/^["']|["']$/g, '').trim() || null;
-    return { email: angle[2].toLowerCase(), name };
-  }
-  if (/^[^\s<>]+@[^\s<>]+$/.test(s)) return { email: s.toLowerCase(), name: null };
-  return null;
-}
+import {parseEmailAddress} from './address';
+export {parseEmailAddress} from './address';
 
 export function emailDomain(email: string): string | null {
   const at = email.lastIndexOf('@');
@@ -100,7 +80,7 @@ async function upsertEntity(
     .prepare(
       `SELECT id FROM entities
        WHERE entity_type = ? AND LOWER(canonical_form) = LOWER(?)
-       AND (workspace_id = ? OR workspace_id IS NULL)
+       AND workspace_id = ?
        LIMIT 1`,
     )
     .get<{ id: string }>(entityType, canonical, workspaceId);
@@ -126,9 +106,11 @@ async function attachEntityMention(
     .prepare(
       `INSERT OR IGNORE INTO entity_mentions
        (item_id, entity_id, surface_form, start_offset, end_offset, confidence)
-       VALUES (?, ?, ?, NULL, NULL, ?)`,
+       SELECT ?, ?, ?, NULL, NULL, ? WHERE NOT EXISTS (
+         SELECT 1 FROM entity_mentions WHERE item_id=? AND entity_id=? AND surface_form=? AND start_offset IS NULL
+       )`,
     )
-    .run(itemId, entityId, surfaceForm, confidence);
+    .run(itemId, entityId, surfaceForm, confidence,itemId,entityId,surfaceForm);
 }
 
 async function upsertTag(
@@ -138,8 +120,8 @@ async function upsertTag(
 ): Promise<string> {
   const db = getLibsqlDb();
   const existing = await db
-    .prepare(`SELECT id FROM tags WHERE name = ? AND category = ?`)
-    .get<{ id: string }>(name, category);
+    .prepare(`SELECT id FROM tags WHERE name = ? AND category = ? AND workspace_id=?`)
+    .get<{ id: string }>(name, category, workspaceId);
   if (existing) return existing.id;
   const id = randomUUID();
   await db
@@ -331,9 +313,9 @@ export async function enrichGmailItem(
   workspaceId: string,
   itemId: string,
   opts: { skipLlm?: boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   const item = await loadGmailItem(workspaceId,itemId);
-  if (!item) return;
+  if (!item) return false;
   const db = getLibsqlDb();
   const participants = readParticipants(item.metadata);
 
@@ -366,7 +348,7 @@ export async function enrichGmailItem(
     }
   }
 
-  if (opts.skipLlm) return;
+  if (opts.skipLlm) return true;
 
   // 3 + 4. LLM classification → category + topics + summary
   const classification = await classifyGmailThread({
@@ -375,8 +357,8 @@ export async function enrichGmailItem(
     body: item.body,
     participants: Array.from(allEmails),
   });
-  if (!classification) return;
-  await persistGmailClassification(workspaceId, itemId, classification);
+  if (!classification) return false;
+  return persistGmailClassification(workspaceId, itemId, classification);
 }
 
 /**
@@ -392,9 +374,12 @@ export async function persistGmailClassification(
   workspaceId: string,
   itemId: string,
   classification: GmailClassification,
-): Promise<void> {
+): Promise<boolean> {
   const db = getLibsqlDb();
   try {
+    const owned = await db.prepare("SELECT 1 FROM work_items WHERE workspace_id=? AND id=? AND source='gmail'")
+      .get(workspaceId,itemId);
+    if (!owned) return false;
     if (classification.category) {
       const tagId = await upsertTag(workspaceId, classification.category, 'gmail_category');
       await attachTag(itemId, tagId, 0.95);
@@ -406,9 +391,9 @@ export async function persistGmailClassification(
     if (classification.summary) {
       await db
         .prepare(
-          `UPDATE work_items SET summary = ?, enriched_at = datetime('now') WHERE id = ?`,
+          `UPDATE work_items SET summary = ?, enriched_at = datetime('now') WHERE id = ? AND workspace_id=? AND (summary IS NOT ? OR enriched_at IS NULL)`,
         )
-        .run(classification.summary, itemId);
+        .run(classification.summary, itemId,workspaceId,classification.summary);
     } else {
       // Mark enriched even without summary so we don't re-enqueue.
       await db
@@ -424,8 +409,9 @@ export async function persistGmailClassification(
         /* best-effort per entity */
       }
     }
+    return true;
   } catch {
-    /* best-effort */
+    return false;
   }
 }
 
@@ -481,7 +467,7 @@ export async function enrichNewlyIngestedGmail(
 export async function enrichAllGmailItems(
   workspaceId: string,
   opts: { force?: boolean; limit?: number; concurrency?: number; skipLlm?: boolean } = {},
-): Promise<{ scanned: number; enriched: number; skipped: number }> {
+): Promise<{ scanned: number; enriched: number; skipped: number; itemIds: string[] }> {
   const db = getLibsqlDb();
   const limit = opts.limit ?? 5000;
   const concurrency = Math.max(1, Math.min(opts.concurrency ?? 4, 8));
@@ -495,7 +481,7 @@ export async function enrichAllGmailItems(
     )
     .all<{ id: string }>(workspaceId,limit);
 
-  let enriched = 0;
+  const itemIds: string[] = [];
   let skipped = 0;
 
   // Worker-pool style: process `concurrency` items at a time.
@@ -505,8 +491,8 @@ export async function enrichAllGmailItems(
       const itemId = queue.shift();
       if (!itemId) return;
       try {
-        await enrichGmailItem(workspaceId, itemId, { skipLlm: opts.skipLlm });
-        enriched += 1;
+        if (await enrichGmailItem(workspaceId, itemId, { skipLlm: opts.skipLlm })) itemIds.push(itemId);
+        else skipped++;
       } catch {
         skipped += 1;
       }
@@ -514,5 +500,5 @@ export async function enrichAllGmailItems(
   }
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-  return { scanned: rows.length, enriched, skipped };
+  return { scanned: rows.length, enriched:itemIds.length, skipped, itemIds };
 }

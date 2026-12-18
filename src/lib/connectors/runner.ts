@@ -311,29 +311,18 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
     return { source: connector.source, itemsSynced: 0, itemsUpdated: 0, itemsSkipped: 0, errors };
   }
 
-  const changedIds = new Set<string>();
-  const result = await ingestItems(collected, opts.workspaceId, changedIds);
+  const changed = new Map<string,WorkItemInput>();
+  const result = await ingestItems(collected, opts.workspaceId, changed);
 
-  // Pipeline-link matching for founder-preset workspaces. Runs only when the
-  // caller passed a workspaceId. Failures must NOT fail the ingest — the
-  // helper has its own try/catch but we wrap defensively. (Phase D, spec 4.3)
-  if (opts.workspaceId) {
+  // Only committed changes can wake pipeline matching and Gmail classification.
+  if (opts.workspaceId && changed.size) {
     try {
-      await persistPipelineLinksForItems(
-        opts.workspaceId,
-        collected.map((i) => ({
-          source: i.source,
-          source_id: i.source_id,
-          title: i.title,
-          metadata: i.metadata,
-        })),
-      );
+      await persistPipelineLinksForItems(opts.workspaceId, [...changed.values()]);
     } catch (err: any) {
       log(`pipeline matching skipped: ${err?.message || String(err)}`);
     }
   }
 
-  // Resolve link refs to work_items.id and insert
   if (pendingLinks.length > 0) {
     const linkRows: LinkRowInput[] = pendingLinks.map((l) => ({
       from: l.from,
@@ -357,7 +346,7 @@ export async function runConnector(connector: MCPConnector, opts: RunPipelineOpt
     try {
       let processed = 0;
       let crossLinks = 0;
-      for (const id of changedIds) {
+      for (const id of changed.keys()) {
         try {
           crossLinks += await createLinksForItem(id);
           processed++;

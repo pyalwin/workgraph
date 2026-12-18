@@ -49,10 +49,12 @@ export const libsqlCustom: CustomStore = {
       .all<{id:string; name:string}>(owner);
   },
   async reconcile(owner,table,id) {
-    await getLibsqlDb().prepare(`UPDATE custom_rows SET data=json_set(data,'$.last_touch',(
-      SELECT MAX(wi.created_at) FROM scoped_pipeline_links pl JOIN work_items wi
+    await getLibsqlDb().prepare(`WITH touch AS MATERIALIZED (
+      SELECT MAX(wi.created_at) AS date FROM scoped_pipeline_links pl JOIN work_items wi
       ON wi.workspace_id=pl.workspace_id AND wi.source=pl.item_source AND wi.source_id=pl.item_source_id
       WHERE pl.workspace_id=? AND pl.pipeline_table=? AND pl.pipeline_row_id=?
-    )) WHERE ${key} AND json_type(data,'$.last_touch') IS NOT NULL`).run(owner,table,id,owner,table,id);
+    ) UPDATE custom_rows SET data=json_set(data,'$.last_touch',(SELECT date FROM touch))
+      WHERE ${key} AND json_type(data,'$.last_touch') IS NOT NULL
+        AND json_extract(data,'$.last_touch') IS NOT (SELECT date FROM touch)`).run(owner,table,id,owner,table,id);
   },
 };

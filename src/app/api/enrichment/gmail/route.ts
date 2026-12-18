@@ -1,7 +1,7 @@
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { NextRequest, NextResponse } from 'next/server';
-import { getLibsqlDb } from '@/lib/db/libsql';
+import {mailStore} from '@/lib/db/stores';
 import { legacyMailOwner } from '@/lib/briefing/legacy';
 
 async function allowedWorkspace() {
@@ -11,40 +11,9 @@ async function allowedWorkspace() {
 }
 
 export async function GET() {
-  if (!await allowedWorkspace()) return NextResponse.json({ error: 'Use the dashboard briefing' }, { status: 403 });
-  const db = getLibsqlDb();
-  const [
-    totalGmailRow,
-    enrichedRow,
-    chunkedRow,
-    embeddedRow,
-    entityRow,
-    topicRow,
-    categoryRow,
-    summaryRow,
-    linksRow,
-  ] = await Promise.all([
-    db.prepare(`SELECT COUNT(*) c FROM work_items WHERE source='gmail'`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(*) c FROM work_items WHERE source='gmail' AND enriched_at IS NOT NULL`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(DISTINCT wi.id) c FROM work_items wi JOIN item_chunks ic ON ic.item_id=wi.id WHERE wi.source='gmail'`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(DISTINCT wi.id) c FROM work_items wi JOIN item_chunks ic ON ic.item_id=wi.id JOIN chunk_embeddings_meta ce ON ce.chunk_id=ic.id WHERE wi.source='gmail'`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(*) c FROM entity_mentions em JOIN work_items wi ON wi.id=em.item_id WHERE wi.source='gmail'`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(*) c FROM tags WHERE category='topic'`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(*) c FROM tags WHERE category='gmail_category'`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(*) c FROM work_items WHERE source='gmail' AND summary IS NOT NULL AND summary != ''`).get<{ c: number }>(),
-    db.prepare(`SELECT COUNT(*) c FROM links l JOIN work_items a ON a.id=l.source_item_id JOIN work_items b ON b.id=l.target_item_id WHERE a.source='gmail' OR b.source='gmail'`).get<{ c: number }>(),
-  ]);
-  return NextResponse.json({
-    totalGmail: totalGmailRow?.c ?? 0,
-    enriched: enrichedRow?.c ?? 0,
-    chunked: chunkedRow?.c ?? 0,
-    embedded: embeddedRow?.c ?? 0,
-    entityMentions: entityRow?.c ?? 0,
-    topicTags: topicRow?.c ?? 0,
-    gmailCategoryTags: categoryRow?.c ?? 0,
-    withSummary: summaryRow?.c ?? 0,
-    gmailLinks: linksRow?.c ?? 0,
-  });
+  const owner = await allowedWorkspace();
+  if (!owner) return NextResponse.json({ error: 'Use the dashboard briefing' }, { status: 403 });
+  return NextResponse.json(await mailStore.stats(owner));
 }
 
 export async function POST(req: NextRequest) {

@@ -67,3 +67,18 @@ Before launch, verify a large deletion against staging transaction limits, confi
 ## Custom tables and graph events
 
 Row actions and source changes resolve one owner. Rebuilds only process that workspace and skip the fresh-ingestion Gmail enrichment hook. Link reconciliation skips historical matching when no row match fields changed. Table reads do not run custom DDL. See docs/schema-review.md for the ownership migration, query plans and rollback.
+
+## Connector changes and Gmail graph updates
+
+Both connector runners pass the final successfully changed version of each item to pipeline matching. Gmail sender addresses are normalized before comparing records so that a repeated display name cannot create another version and another model request. The import remains responsible for resolving structural links supplied by the connector.
+
+An explicit legacy Gmail enrichment action can classify at most 20 messages. Its completion event carries only successful item IDs and the workspace ID. The consumer validates ownership, source and classification status, collapses duplicate IDs and processes just those messages. Missing or oversized ID lists perform no graph work. Drain pre-upgrade completion events before switching. A manual rebuild remains available for older data. Reconciliation of already-classified items skips Gmail classification.
+
+Run `npx tsx scripts/benchmark-crossref.ts` with Node 24. The disposable local fixture contains a source message, 120 other messages in the same workspace and 400 in a second workspace. Exactly one local item shares the issue reference. Each execute or batch counts as one client call.
+
+| Operation | Previous calls | New calls | Previous row changes | New row changes |
+| --- | ---: | ---: | ---: | ---: |
+| First graph update | 2,451 | 8 | 3 | 3 |
+| Identical replay | 2,450 | 7 | 2 | 0 |
+
+The graph adapter scopes the time window, author, explicit references, shared entities and topic counts to the workspace. It reads candidate bodies in pages of 64 and checks whether local vector support exists before attempting legacy vector lookups. SQLite can store duplicate NULL keys, so the evidence writer matches nullable chunk IDs explicitly. The local fixture measures client calls and changed rows. It does not measure Vercel CPU, Turso billing or remote latency. Large time windows still require per-candidate scoring, and dense graphs still require work per matching edge. Keep the hosted staging check separate from this regression benchmark.

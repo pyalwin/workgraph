@@ -55,7 +55,7 @@ async function workspaceHasPipelineTables(workspaceId: string): Promise<boolean>
 export async function persistPipelineLinksForItems(
   workspaceId: string,
   items: IngestedItem[],
-  rebuilding = false,
+  trigger: 'ingest' | 'rebuild' | 'classified' = 'ingest',
 ): Promise<void> {
   const candidates = items.filter((i) => PIPELINE_SOURCES.has(i.source));
   if (candidates.length === 0) return;
@@ -63,7 +63,7 @@ export async function persistPipelineLinksForItems(
   // Enrich freshly-ingested Gmail items (entity extraction, content
   // classification, summary) in parallel with the pipeline-match work.
   // Fire-and-forget — never blocks scoped_pipeline_links persistence.
-  if (!rebuilding) enrichNewlyIngestedGmail(
+  if (trigger === 'ingest') enrichNewlyIngestedGmail(
     workspaceId,
     candidates.map((c) => ({ source: c.source, source_id: c.source_id })),
   ).catch(() => {
@@ -128,6 +128,6 @@ export async function persistPipelineLinksForItems(
     const table = key.slice(0, idx) as PipelineTable;
     const rowId = key.slice(idx + 2);
     await customStore.reconcile(workspaceId,table,rowId);
-    if (!rebuilding) await syncPipelineRowToGraph(table,rowId,{workspaceId,backfillMatches:false});
+    if (trigger !== 'rebuild') await syncPipelineRowToGraph(table,rowId,{workspaceId,backfillMatches:false});
   }
 }

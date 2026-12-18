@@ -74,9 +74,9 @@ async function upsertSyntheticItem(
       .prepare(
         `UPDATE work_items
          SET title = ?, item_type = ?, status = ?, body = ?, url = ?, metadata = ?, updated_at = datetime('now')
-         WHERE id = ?`,
+         WHERE id = ? AND (title,item_type,status,body,url,metadata) IS NOT (?,?,?,?,?,?)`,
       )
-      .run(title, itemType, stage, body, url, metadata, existing.id);
+      .run(title, itemType, stage, body, url, metadata, existing.id,title,itemType,stage,body,url,metadata);
     return existing.id;
   }
 
@@ -406,7 +406,7 @@ export async function rebuildPipelineMatchesAndGraph(workspaceId: string): Promi
     return { source: i.source, source_id: i.source_id, title: i.title, metadata };
   });
 
-  if (parsed.length) await persistPipelineLinksForItems(workspaceId, parsed, true);
+  if (parsed.length) await persistPipelineLinksForItems(workspaceId, parsed, 'rebuild');
   const graph = await syncAllPipelineRows(workspaceId);
   return { itemsMatched: parsed.length, ...graph };
 }
