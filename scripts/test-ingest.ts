@@ -144,11 +144,21 @@ test('Jira replays preserve derived flags, paid work is bounded and only committ
   calls.mock.restore();
   assert.deepEqual(
     (await db.raw.execute('SELECT tag_id FROM item_tags ORDER BY tag_id')).rows.map((r) => r.tag_id),
-    ['a:topic:unique', 'ga'],
+    ['a:topic:shared', 'a:topic:unique', 'ga'],
   );
   assert.deepEqual(
-    (await db.raw.execute('SELECT surface_form FROM entity_mentions')).rows.map((r) => r.surface_form),
-    ['Local'],
+    (await db.raw.execute('SELECT surface_form FROM entity_mentions ORDER BY surface_form')).rows.map(
+      (r) => r.surface_form,
+    ),
+    ['Local', 'Shared'],
+  );
+  assert.equal(
+    (
+      await db.raw.execute(
+        `SELECT count(*) n FROM entity_mentions em JOIN entities e ON e.id=em.entity_id WHERE e.workspace_id='b'`,
+      )
+    ).rows[0].n,
+    0,
   );
   assert.equal(await jiraEnrichmentStore.pending('a', a.id), undefined);
   const saved = await count();

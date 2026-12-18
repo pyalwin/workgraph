@@ -17,6 +17,8 @@ test('application DDL stays in versioned migrations',()=>{
 const snapshot='docs/schema-contract.json';
 const review='docs/schema-review.md';
 const planChecks:Record<string,[string,string[],string]>={
+  uniq_tags_workspace_name_category:['SELECT id FROM tags WHERE workspace_id=? AND name=? AND category=?',['a','review','topic'],'workspace_id=? AND name=? AND category=?'],
+  uniq_entities_workspace_canonical_type:['SELECT id FROM entities WHERE workspace_id=? AND canonical_form=? AND entity_type=?',['a','Review','theme'],'workspace_id=? AND canonical_form=? AND entity_type=?'],
   idx_custom_match:[matchSql,['["acme.org"]','a','deals'],'match_key=?'],
   idx_scoped_pipeline_item:['DELETE FROM scoped_pipeline_links WHERE item_source=? AND workspace_id=?',['gmail','a'],'item_source=?'],
 };
@@ -62,6 +64,26 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
       }
     }
   }
+  // 008 may only advance after replacing both global uniqueness keys on a copy.
+  await db.exec(`DELETE FROM workgraph_migrations;
+    INSERT INTO workgraph_migrations(version) VALUES ('008-workspace-projects');
+    DROP INDEX uniq_tags_workspace_name_category;
+    DROP INDEX uniq_entities_workspace_canonical_type;
+    CREATE UNIQUE INDEX legacy_names ON tags(name,category);
+    INSERT INTO tags(id,name,category,workspace_id) VALUES ('legacy','Unknown','topic',NULL);`);
+  _resetSchemaInitForTests();
+  await assert.rejects(ensureSchemaAsync(),/offline backup/);
+  assert.deepEqual(await db.prepare('SELECT version FROM workgraph_migrations').all(),[{version:'008-workspace-projects'}]);
+  await db.exec(`DROP INDEX legacy_names;
+    CREATE UNIQUE INDEX uniq_tags_workspace_name_category ON tags(workspace_id,name,category) WHERE category='goal'`);
+  _resetSchemaInitForTests();
+  await assert.rejects(ensureSchemaAsync(),/Unexpected definition/);
+  assert.deepEqual(await db.prepare('SELECT version FROM workgraph_migrations').all(),[{version:'008-workspace-projects'}]);
+  await db.exec('DROP INDEX uniq_tags_workspace_name_category');
+  _resetSchemaInitForTests();
+  await ensureSchemaAsync();
+  assert.deepEqual(await catalog(),schema);
+  assert.deepEqual(await db.prepare('SELECT workspace_id FROM tags').all(),[{workspace_id:null}]);
   await db.exec(`DROP TABLE workspace_projects;
     DELETE FROM workgraph_migrations;
     INSERT INTO workgraph_migrations(version) VALUES ('007-manual-sync');
@@ -112,6 +134,11 @@ test('schema contract, versioned upgrades, foreign keys and indexed tenant queri
     const plan=await db.prepare('EXPLAIN QUERY PLAN '+sql).all<{detail:string}>(...args);
     assert.ok(plan.some(r=>r.detail.includes(probe)),JSON.stringify(plan));
     assert.ok(plan.some(r=>r.detail.includes('SEARCH ') && r.detail.includes(index+' ')),JSON.stringify(plan));
+  }
+  for (const [table,index] of [['tags','uniq_tags_workspace_name_category'],['entities','uniq_entities_workspace_canonical_type']]) {
+    const plan=await db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM ${table} WHERE workspace_id=?`)
+      .all<{detail:string}>('pilot');
+    assert.ok(plan.some(row=>row.detail.includes(`SEARCH ${table} USING INDEX ${index} (workspace_id=?)`)),JSON.stringify(plan));
   }
   assert.deepEqual(await db.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.deepEqual(await db.prepare('PRAGMA integrity_check').all(),[{integrity_check:'ok'}]);

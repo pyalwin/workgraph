@@ -43,8 +43,7 @@ export const libsqlJiraEnrichment: JiraEnrichmentStore = {
         .map((a) => [uuid(), a.kind, a.severity, a.evidence]),
     );
     const managedKinds = JSON.stringify(managed);
-    // Legacy uniqueness may prevent creating a duplicate name. Always resolve
-    // the owner again after insert. Never borrow a global ID on a collision.
+    // Resolve names under the same owner after each idempotent insert.
     const batch = [
       stmt(
         `INSERT OR IGNORE INTO tags(id,name,category,workspace_id)

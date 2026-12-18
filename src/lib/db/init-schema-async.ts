@@ -115,10 +115,8 @@ const DDL = `
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     category TEXT,
-    workspace_id TEXT,
-    UNIQUE(name, category)
+    workspace_id TEXT
   );
-  CREATE INDEX IF NOT EXISTS idx_tags_workspace ON tags(workspace_id);
 
   CREATE TABLE IF NOT EXISTS item_tags (
     item_id TEXT REFERENCES work_items(id),
@@ -538,12 +536,10 @@ const DDL = `
     metadata TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT,
-    workspace_id TEXT,
-    UNIQUE(canonical_form, entity_type)
+    workspace_id TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
   CREATE INDEX IF NOT EXISTS idx_entities_canonical ON entities(canonical_form);
-  CREATE INDEX IF NOT EXISTS idx_entities_workspace ON entities(workspace_id);
 
   CREATE TABLE IF NOT EXISTS entity_mentions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -827,12 +823,13 @@ async function runAdditiveMigrations(db: ReturnType<typeof getLibsqlDb>): Promis
     // 'google' shared across gmail/gdrive/gcal). Both nullable.
     `ALTER TABLE workspace_connector_configs ADD COLUMN sync_marker TEXT`,
     `ALTER TABLE workspace_connector_configs ADD COLUMN oauth_provider TEXT`,
-    // Phase 3: workspace scoping for goals/chat_threads/tags/entities. Each
+    // Phase 3: workspace scoping for goals/chat_threads. Each
     // adds a nullable workspace_id; the DDL block above also includes the
     // column on a fresh CREATE TABLE so first-deploy installs are correct.
     // Existing rows are backfilled to 'default' by the backfill block.
     `ALTER TABLE goals ADD COLUMN workspace_id TEXT`,
     `ALTER TABLE chat_threads ADD COLUMN workspace_id TEXT`,
+    // Preserve unverified tag and entity ownership as NULL.
     `ALTER TABLE tags ADD COLUMN workspace_id TEXT`,
     `ALTER TABLE entities ADD COLUMN workspace_id TEXT`,
     // Phase 4: bind workspace_config to the authenticated user. Existing
@@ -888,7 +885,7 @@ async function backfillProjectConnectors(db: ReturnType<typeof getLibsqlDb>): Pr
 }
 
 /**
- * Phase 3 backfill: stamp legacy rows in goals/chat_threads/tags/entities
+ * Phase 3 backfill: stamp legacy rows in goals/chat_threads
  * with workspace_id='default' so they remain visible to the default
  * workspace after Phase 3 enables workspace-scoped reads. Idempotent — the
  * WHERE clause skips rows already stamped, so re-running on an upgraded DB
@@ -898,8 +895,6 @@ async function backfillWorkspaceScopedTables(db: ReturnType<typeof getLibsqlDb>)
   const statements = [
     `UPDATE goals SET workspace_id = 'default' WHERE workspace_id IS NULL`,
     `UPDATE chat_threads SET workspace_id = 'default' WHERE workspace_id IS NULL`,
-    `UPDATE tags SET workspace_id = 'default' WHERE workspace_id IS NULL`,
-    `UPDATE entities SET workspace_id = 'default' WHERE workspace_id IS NULL`,
   ];
   for (const sql of statements) await db.exec(sql);
 }
@@ -910,16 +905,28 @@ export async function ensureSchemaAsync(): Promise<void> {
     const db = getLibsqlDb();
     // Bump on schema or migration changes. Each deployment checks once
     // per process, without repeating ALTERs and full-table backfills.
-    const version = '008-workspace-projects';
+    const version = '009-workspace-labels';
     let previous: string | undefined;
     try {
       const applied = await db.prepare(
-        "SELECT version FROM workgraph_migrations WHERE version IN (?, '007-manual-sync', '006-custom-rows', '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
+        "SELECT version FROM workgraph_migrations WHERE version IN (?, '008-workspace-projects', '007-manual-sync', '006-custom-rows', '005-dashboard-indexes', '004-briefing-recovery', '003-item-ownership') ORDER BY version DESC LIMIT 1",
       ).get<{version: string}>(version);
       if (applied?.version === version) return;
       previous = applied?.version;
     } catch (error) {
       if (!/no such table: (main\.)?workgraph_migrations/i.test(String(error))) throw error;
+    }
+    // SQLite cannot remove a table UNIQUE constraint in place. Never
+    // rebuild tables with inbound foreign keys on an application request.
+    const labelKeys = [
+      ['tags', 'uniq_tags_workspace_name_category', 'name,category'],
+      ['entities', 'uniq_entities_workspace_canonical_type', 'canonical_form,entity_type'],
+    ] as const;
+    for (const [table, , legacy] of labelKeys) {
+      const old = await db.prepare(`SELECT 1 FROM pragma_index_list(?) i WHERE i.[unique]=1 AND
+        (SELECT group_concat(coalesce(name,'#'),',' ORDER BY seqno) FROM pragma_index_info(i.name))=? LIMIT 1`)
+        .get(table, legacy);
+      if (old) throw new Error(`Legacy ${table} uniqueness. Run scripts/upgrade-items.mjs on an offline backup before cutover.`);
     }
     if (!previous) {
       // Migrations run BEFORE the DDL so columns added since older deploys
@@ -948,6 +955,17 @@ export async function ensureSchemaAsync(): Promise<void> {
       }
       // Older versions also set checked_at on failure. Only ready rows are reliable.
       await db.raw.execute("UPDATE google_briefings SET last_success_at=checked_at WHERE status='ready' AND checked_at IS NOT NULL AND last_success_at IS NULL");
+    }
+    // IF NOT EXISTS alone would accept a partial or misconfigured index
+    // with the right name. Verify the actual key before recording success.
+    for (const [table, index, fields] of labelKeys) {
+      const columns = 'workspace_id,' + fields;
+      await db.raw.execute(`CREATE UNIQUE INDEX IF NOT EXISTS ${index} ON ${table}(${columns})`);
+      const valid = await db.prepare(`SELECT 1 FROM pragma_index_list(?) i
+        WHERE i.name=? AND i.[unique]=1 AND i.partial=0 AND
+        (SELECT group_concat(CASE WHEN coll='BINARY' THEN coalesce(name,'#') ELSE '#' END,',' ORDER BY seqno)
+          FROM pragma_index_xinfo(i.name) WHERE [key]=1)=?`).get(table, index, columns);
+      if (!valid) throw new Error(`Unexpected definition for ${index}. Check the database before cutover.`);
     }
     // Legacy summaries have no verified owner. Never infer one from a project key.
     await db.raw.execute(`CREATE TABLE IF NOT EXISTS workspace_projects (

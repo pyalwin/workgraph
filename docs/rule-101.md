@@ -28,13 +28,13 @@ An event-driven design trades periodic recovery for explicit replay. A provider 
 
 ## Upgrade an existing SQLite export
 
-Use Node 24 and a consistent offline export from before cutover. Keep the original backup. The command reads the input and writes a new file with private permissions. It refuses an existing destination.
+For schema 009, run this step on existing databases with global label uniqueness, including 008. Use Node 24 and a consistent offline export from before cutover. Keep the original backup. The command reads the input and writes a new file with private permissions. It refuses an existing destination.
 
 ```sh
 node scripts/upgrade-items.mjs workgraph-export.db workgraph-upgraded.db
 ```
 
-The tool replaces the historical table constraint on `(source, source_id)` with uniqueness on `(workspace_id, source, source_id)`. It checks row counts, database integrity and foreign keys. It preserves existing ownership and reports unassigned items. It runs only when explicitly invoked. No schema rebuild runs inside a web request.
+The tool replaces the historical table constraint on `(source, source_id)` with uniqueness on `(workspace_id, source, source_id)`. It also scopes tag and entity names by workspace while preserving IDs, associations and null owners. It checks row counts, database integrity and foreign keys. See the [schema review](schema-review.md#009-workspace-labels) for release and rollback steps. It preserves existing ownership and reports unassigned items. It runs only when explicitly invoked. No schema rebuild runs inside a web request.
 
 Test the copy in an isolated staging instance. Match every historical row to verified import provenance before assigning it to an owner. Keep ambiguous rows quarantined. Validate dependent settings, tags, reports and search against two signed-in accounts before switching traffic. Sync configuration now uses the workspace ID as its key. Review any global `default` settings separately. Leave existing production data untouched until verification is complete. For Turso use an offline SQLite export and restore into a separate database. The script cannot migrate an active remote URL.
 

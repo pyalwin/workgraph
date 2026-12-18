@@ -102,14 +102,10 @@ export const tags = sqliteTable(
     id: text('id').primaryKey(),
     name: text('name').notNull(),
     category: text('category'),
-    // Phase 3 — workspace scoping. New tag rows are workspace-prefixed in
-    // their id so the legacy UNIQUE(name, category) constraint still holds
-    // across workspaces.
     workspaceId: text('workspace_id'),
   },
   (t) => [
-    uniqueIndex('uniq_tags_name_category').on(t.name, t.category),
-    index('idx_tags_workspace').on(t.workspaceId),
+    uniqueIndex('uniq_tags_workspace_name_category').on(t.workspaceId, t.name, t.category),
   ],
 );
 
@@ -456,16 +452,12 @@ export const entities = sqliteTable(
     metadata: text('metadata'),
     createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
     updatedAt: text('updated_at'),
-    // Phase 3 — workspace scoping. New entity rows are workspace-prefixed
-    // in their id so the legacy UNIQUE(canonical_form, entity_type)
-    // constraint still holds across workspaces.
     workspaceId: text('workspace_id'),
   },
   (t) => [
-    uniqueIndex('uniq_entities_canonical_type').on(t.canonicalForm, t.entityType),
+    uniqueIndex('uniq_entities_workspace_canonical_type').on(t.workspaceId, t.canonicalForm, t.entityType),
     index('idx_entities_type').on(t.entityType),
     index('idx_entities_canonical').on(t.canonicalForm),
-    index('idx_entities_workspace').on(t.workspaceId),
   ],
 );
 

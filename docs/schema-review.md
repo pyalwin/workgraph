@@ -61,3 +61,22 @@ The standard table costs an extra 4 KiB when empty. It avoids substantial overfl
 `scripts/test-schema.ts` checks the indexed lookup for one workspace and project key. `scripts/test-projects.ts` explains the exact card query. The plan searches workspace-owned items, probes `idx_project_connectors_ref` for bindings and uses `idx_issue_trails_issue` for linked code changes. One 30-day list read returns aggregates for all visible projects. Per-owner work still scales with matching item count. The larger retained history should stay outside this path. Rehearse deletion and rollback with duplicate keys before release.
 
 Rule 102 also covers index removals. When removing an explicit index, name it in a new review entry, record the replacement query plan, measure the workload and describe rollback. CI checks the name in the review diff. Reviewers verify the cost and rollback evidence.
+
+## 009-workspace-labels
+
+Replace global tag and entity name uniqueness with workspace-first composite keys. Remove idx_tags_workspace and idx_entities_workspace because the composite indexes support their leading-column probes. Existing IDs, null owners and foreign keys must survive the offline copy. Stage a backup restoration before release.
+
+**Semantics.** New enrichment resolves tags with `SELECT id FROM tags WHERE workspace_id=? AND name=? AND category=?` and entities with `SELECT id FROM entities WHERE workspace_id=? AND canonical_form=? AND entity_type=?`. The same exact name may appear in different workspaces. Both keys use binary equality. SQL nulls remain distinct, including unverified owners and legacy tag categories. New enrichment supplies both owner and category. Deletion still removes dependent links before labels. PostgreSQL can use the same composite unique keys and null semantics. Keep case normalization explicit in the adapter.
+
+**Plans.** The tests require SEARCH on uniq_tags_workspace_name_category and uniq_entities_workspace_canonical_type for all three key columns and for each owner-only lookup. The latter replaces idx_tags_workspace and idx_entities_workspace for lists and cleanup. The independent type and canonical indexes are unchanged. Gmail's case-insensitive comparison cannot use the full binary key. Measure that query separately before adding any expression index.
+
+**Costs.** Run `node scripts/benchmark-labels.mjs` on Node 24. These are five-run medians in disposable SQLite databases with 40,000 tags and 40,000 entities. Half belong to one workspace and the rest span 1,000 others. Names are globally distinct so both versions can store the fixture. The probe column covers 10,000 hits on each table. Lists fetch all tag IDs for each of 1,001 owners.
+
+| Keys | Total bytes | Bulk insert ms | Exact probes ms | Lists ms |
+| --- | ---: | ---: | ---: | ---: |
+| Global plus owner indexes | 10,178,560 | 188 | 85 | 51 |
+| Workspace composite | 9,515,008 | 178 | 93 | 50 |
+
+The composite layout saves 6.5% on this fixture with a small increase in probe time. Repeat with real workspace ID lengths, tenant distribution and remote latency before projecting costs. Page counts exclude backup and migration space.
+
+**Rollout and rollback.** Pause writes and drain jobs before the final export. Run `node scripts/upgrade-items.mjs source.db staging.db` even on 008. It rebuilds affected tables inside a single transaction only on a private copy. Allow space for the original, copy, rebuilt tables and transaction journal. Verify integrity, counts, triggers, tenant-specific links and duplicate-name behavior. Restore to a separate staging database, run schema preparation and smoke tests, then switch traffic. Keep the prior database read-only. If validation fails before cutover, discard the copy. After cutover, pause writes, preserve changes and reconcile them against the backup before reverting. Global unique keys cannot be recreated while names overlap. Never delete or merge labels across owners to force a downgrade.
