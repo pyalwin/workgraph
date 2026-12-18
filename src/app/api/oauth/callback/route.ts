@@ -1,3 +1,4 @@
+import { localConnectorsAllowed } from '@/lib/connectors/transport-policy';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { briefingEnabled } from '@/lib/briefing/config';
@@ -78,6 +79,9 @@ export async function GET(req: Request) {
   const preset = CONNECTOR_PRESETS[flow.source];
   const providerName = preset?.oauth?.provider ?? flow.source;
   const provider = getProvider(providerName);
+  if (provider?.stdioEnvVar && !localConnectorsAllowed()) {
+    return errorPage('unsupported_connector','This connector requires a self-managed installation.');
+  }
   if (!provider) return errorPage('no_provider', `No OAuth provider for ${providerName}.`);
 
   // Resolve creds the same way /start did: env first, then DCR cache.

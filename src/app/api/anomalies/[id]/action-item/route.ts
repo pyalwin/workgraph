@@ -8,14 +8,9 @@
  */
 import { NextResponse } from 'next/server';
 import { v4 as uuid } from 'uuid';
-import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
-import { getLibsqlDb } from '@/lib/db/libsql';
-import {
-  loadAnomaly,
-  resolveProjectKeyForAnomaly,
-  resolveProjectHubId,
-  markAnomalyHandled,
-} from '@/lib/anomaly-actions';
+import { getUserWorkspaceId } from '@/lib/active-workspace';
+import { anomalyStore } from '@/lib/db/stores';
+import { loadAnomaly, resolveProjectKeyForAnomaly, resolveProjectHubId } from '@/lib/anomaly-actions';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,18 +25,25 @@ interface Body {
   handled_note?: unknown;
 }
 
-export async function POST(
-  req: Request,
-  props: { params: Promise<{ id: string }> },
-) {
+export async function POST(req: Request, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
-  await ensureSchemaAsync();
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return NextResponse.json({ ok: false, error: 'Workspace required' }, { status: 403 });
 
-  const anomaly = await loadAnomaly(params.id);
+  const anomaly = await loadAnomaly(workspaceId, params.id);
   if (!anomaly) {
     return NextResponse.json({ ok: false, error: 'Anomaly not found' }, { status: 404 });
   }
   if (anomaly.handled_at) {
+    if (!anomaly.action_item_id && !anomaly.jira_issue_key && !anomaly.dismissed_by_user) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Jira submission pending confirmation. Check Jira before taking further action.',
+        },
+        { status: 409 },
+      );
+    }
     // Idempotent re-clicks: surface the prior result rather than duplicating.
     return NextResponse.json({
       ok: true,
@@ -58,7 +60,7 @@ export async function POST(
       { status: 400 },
     );
   }
-  const hubId = await resolveProjectHubId(projectKey);
+  const hubId = await resolveProjectHubId(workspaceId, projectKey);
   if (!hubId) {
     return NextResponse.json(
       { ok: false, error: `Project hub work_item missing for ${projectKey}` },
@@ -81,24 +83,22 @@ export async function POST(
   const userPriorityRaw = typeof body.user_priority === 'string' ? body.user_priority.toLowerCase() : '';
   const userPriority = ALLOWED_PRIORITIES.has(userPriorityRaw) ? userPriorityRaw : null;
   const dismiss = body.dismiss === true;
-  const handledNote = typeof body.handled_note === 'string' && body.handled_note.trim()
-    ? body.handled_note.trim()
-    : null;
+  const handledNote =
+    typeof body.handled_note === 'string' && body.handled_note.trim() ? body.handled_note.trim() : null;
 
-  const db = getLibsqlDb();
   const actionItemId = uuid();
-  await db
-    .prepare(
-      `INSERT INTO action_items (id, source_item_id, text, assignee, due_at, user_priority, ai_priority, state)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 'open')`,
-    )
-    .run(actionItemId, hubId, text, assignee, dueAt, userPriority);
-
-  await markAnomalyHandled(anomaly.id, {
-    action_item_id: actionItemId,
-    handled_note: handledNote,
+  const created = await anomalyStore.createAction(workspaceId, anomaly.id, {
+    id: actionItemId,
+    hubId,
+    text,
+    assignee,
+    dueAt,
+    priority: userPriority,
+    note: handledNote,
     dismiss,
   });
+  if (!created)
+    return NextResponse.json({ ok: false, error: 'This finding is no longer open.' }, { status: 409 });
 
   return NextResponse.json({
     ok: true,

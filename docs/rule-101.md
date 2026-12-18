@@ -8,7 +8,7 @@ An idle workspace has no scheduled scan, app-server stream, queue check or model
 | Successful watch registration | Request a snapshot and sleep durably until the renewal margin. Stop on a missing connection, changed owner, disabled workspace or superseded deadline. |
 | User selects Refresh briefing | Atomically claim a five-minute cooldown on the owned connection. Queue one snapshot through the existing Google event path. Release the claim if enqueue fails. Never schedule a follow-up poll. |
 | Valid Google push | Share concurrent identical deliveries within an instance, deliver a stable event ID, debounce per generation, compare the snapshot digest and apply spending limits before AI generation. |
-| Sync command or connector event | Run the requested sync. Changed Jira records fan out anomaly checks. A manual bulk event can still request a full sweep. |
+| Sync command or connector event | Run the requested sync. A Jira change or explicit pipeline request can queue an anomaly check for that workspace. Unscoped anomaly events are ignored. |
 | Changed records or new notes | Index pending records for that workspace. A full batch can trigger a continuation. No automatic scan of idle workspaces. |
 | Explicit unmatched PR matching event | Legacy single-tenant operation only. Unmatched PRs lack reliable ownership. Keep this operation out of hosted user actions. |
 | Workspace creation | Save normalized owner aliases in the workspace creation transaction. Dashboard views resolve legacy aliases without writing. |
@@ -96,3 +96,22 @@ In Settings → Advanced, **Process batch** requests classification of up to ten
 The `workgraph/manual-sync.requested` event carries the workspace and run IDs. Inngest serializes runs per workspace. Each step checks for an active run, a current owner, an enabled workspace and an unclassified item before spending. The worker passes the workspace to the model meter and ignores results if the title, body, metadata or status changed during classification. Successful records trigger link discovery. Metrics run once if at least one item completed. The worker publishes `sync.changed` and the client reads totals on completion, reconnect or a manual status check. There are no automatic batch continuations or scheduled status checks.
 
 Prepare schema 007 and register the updated Inngest functions together before enabling the UI. Test a real event, missed notification and queue outage in staging. A queue rejection releases the claim. A stopped worker's claim expires after 15 minutes, evaluated on the next status read or request. Check status and start another batch for remaining items. The endpoint returns HTTP 202 for accepted and already active work and 200 for an empty batch. Its POST response no longer contains aggregate counts. GET returns current totals and the last run state. The model provider can bill an interrupted call even if no result was saved.
+
+## Project alerts and follow-up
+
+A Jira change or an explicit pipeline request emits `workgraph/anomalies.scan`. The Inngest worker groups bursts per workspace for 10 seconds with a one-minute ceiling, runs one scan at a time and allows one retry. It ignores missing IDs. A disabled or unclaimed workspace produces no changes. Age thresholds are evaluated on the next event. They do not start a timer.
+
+One libSQL statement computes the current findings for that workspace and changes only new, different, reopened or resolved records. It sends the number of changes back to the worker. Only a nonzero count leads to a realtime notification. The scan uses the existing workspace/source, project reference, issue trail, goal, tag and open anomaly indexes. It still examines eligible Jira records in one workspace. Monitor write lock duration on larger tenants. A future PostgreSQL adapter can implement the same AnomalyStore interface.
+
+The scanner owns project inactivity, Jira owner gaps and stalled discussions, missing code links in GitHub-bound projects, and goal progress. It preserves independent enrichment and PR review findings. A finding retains its ID, review state and evidence across unchanged deliveries. The user must explicitly submit an action, dismissal or Jira issue. Authentication and workspace checks precede the mutation. Action creation and its claim commit together. A Jira submission claims the finding immediately before the external call. If Jira fails to confirm an issue key, the finding remains unconfirmed to prevent a duplicate submission. Verify the outcome with the provider before any manual recovery. Automatic reconciliation is still pending.
+
+### Local scan measurement
+
+Run `npx tsx scripts/benchmark-anomalies.ts` with Node 24. The in-memory fixture contains 100 projects, 10,000 active Jira records and 2,100 findings. The baseline used the scan function from cc39923 on the same fixture. Calls count libSQL execute operations inside each scan. Times are illustrative single runs with client instrumentation. They exclude network, Inngest, hosted database contention and Vercel billing.
+
+| Pass | Previous calls | Current calls | Previous rows changed | Current rows changed | Previous ms | Current ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial | 2,603 | 1 | 2,100 | 2,100 | 4,235 | 228 |
+| Unchanged replay | 2,603 | 1 | 2,100 | 0 | 3,743 | 101 |
+
+Run `npx tsx --test scripts/test-anomalies.ts scripts/test-connector-policy.ts`. Verify signed-out rejection, matching keys in two workspaces, disabled owners, query plans, independent alerts, concurrent clicks and forced rollback. Test a real authorized Jira submission separately in staging.

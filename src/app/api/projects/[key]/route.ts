@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
 import { getLibsqlDb } from '@/lib/db/libsql';
+import { projectItemFilters } from '@/lib/project-connectors';
 import { getProjectDetail } from '@/lib/project-queries';
 import { getProjectReadme } from '@/lib/sync/project-readme';
 import { getProjectOKRs, type ProjectOKR } from '@/lib/sync/project-okrs';
@@ -42,7 +43,9 @@ interface ProjectActionItem {
   due_at: string | null;
 }
 
-async function getProjectAnomalies(workspaceId:string,projectKey: string): Promise<ProjectAnomaly[]> {
+type ItemFilter = ReturnType<Awaited<ReturnType<typeof projectItemFilters>>>;
+
+async function getProjectAnomalies(workspaceId:string,projectKey: string,filter: ItemFilter): Promise<ProjectAnomaly[]> {
   const db = getLibsqlDb();
   // project-scoped anomalies + item-scoped anomalies for items in this project.
   const rows = await db
@@ -59,9 +62,8 @@ async function getProjectAnomalies(workspaceId:string,projectKey: string): Promi
            scope = ?
            OR scope IN (
              SELECT 'item:' || id FROM work_items
-             WHERE workspace_id=? AND source='jira' AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.entity_key') END=?
+             WHERE ${filter.sql}
            )
-           OR (kind = 'orphan_pr_batch' AND scope LIKE 'repo:%')
          )
        ORDER BY handled_at IS NULL DESC, severity DESC LIMIT 30`,
     )
@@ -77,7 +79,7 @@ async function getProjectAnomalies(workspaceId:string,projectKey: string): Promi
       jira_issue_key: string | null;
       handled_at: string | null;
       dismissed_by_user: number;
-    }>(workspaceId,`project:${projectKey}`,workspaceId,projectKey);
+    }>(workspaceId,`project:${projectKey}`,...filter.params);
 
   const parsed = rows.map((r) => ({
     ...r,
@@ -119,7 +121,7 @@ async function getProjectAnomalies(workspaceId:string,projectKey: string): Promi
   });
 }
 
-async function getProjectActionItems(workspaceId:string,projectKey: string): Promise<ProjectActionItem[]> {
+async function getProjectActionItems(workspaceId:string,projectKey: string, filter:ItemFilter): Promise<ProjectActionItem[]> {
   const db = getLibsqlDb();
   // Match on the project-hub source_id (legacy 'jira' or new 'manual' hub)
   // OR on any work_item that the project's connector bindings claim — covers
@@ -133,13 +135,13 @@ async function getProjectActionItems(workspaceId:string,projectKey: string): Pro
        WHERE wi.workspace_id=? AND ai.state = 'open'
          AND (
            wi.source_id = ?
-           OR CASE WHEN json_valid(wi.metadata) THEN json_extract(wi.metadata,'$.entity_key') END = ?
+           OR (${filter.sql})
          )
        ORDER BY COALESCE(ai.user_priority, ai.ai_priority, 'p9') ASC,
                 ai.due_at ASC NULLS LAST
        LIMIT 30`,
     )
-    .all<ProjectActionItem>(workspaceId,`project:${projectKey}`, projectKey);
+    .all<ProjectActionItem>(workspaceId,`project:${projectKey}`, ...filter.params);
 }
 
 function safeParse<T>(s: string, fallback: T): T {
@@ -156,7 +158,8 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
   const projectKey = params.key.toUpperCase();
 
   if (!await projectAvailable(workspaceId,projectKey)) return NextResponse.json({error:'Project unavailable'},{status:404});
-  const baseDetail = await getProjectDetail(workspaceId,projectKey, period);
+  const filters = await projectItemFilters(workspaceId,projectKey);
+  const baseDetail = await getProjectDetail(workspaceId,projectKey, period,filters);
   const detail = baseDetail as Awaited<ReturnType<typeof getProjectDetail>> & {
     anomalies?: ProjectAnomaly[];
     actionItems?: ProjectActionItem[];
@@ -166,7 +169,7 @@ export async function GET(req: NextRequest, props: { params: Promise<{ key: stri
 
   // getProjectDetail includes the stored recap. Page reads never enqueue AI.
   const [anomalies, actions, readme, okrs] = await Promise.all([
-    getProjectAnomalies(workspaceId,projectKey), getProjectActionItems(workspaceId,projectKey),
+    getProjectAnomalies(workspaceId,projectKey,filters()), getProjectActionItems(workspaceId,projectKey,filters('wi')),
     getProjectReadme(workspaceId,projectKey), getProjectOKRs(workspaceId,projectKey),
   ]);
   detail.anomalies = anomalies;

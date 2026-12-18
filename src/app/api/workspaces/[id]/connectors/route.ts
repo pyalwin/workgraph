@@ -1,3 +1,4 @@
+import { connectorTransportAllowed } from '@/lib/connectors/transport-policy';
 import { checkWorkspaceAccess } from '@/lib/workspace-access';
 import { NextResponse } from 'next/server';
 import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
@@ -96,7 +97,9 @@ export async function POST(
     }
 
     // On update, carry over fields the install form doesn't re-send.
-    const existing = await getConnectorConfig(workspaceId, slot);
+    const prior = await getConnectorConfig(workspaceId, slot);
+    const existing = prior?.source===source && prior.transport===transport &&
+      (transport!=='http'||prior.config.url===payload.url) ? prior : null;
     if (existing && transport === 'stdio') {
       payload.args = mergeStdioSecrets(existing.config.args, payload.args);
     }
@@ -114,6 +117,9 @@ export async function POST(
       };
     }
 
+    if (!isDirect && !connectorTransportAllowed(source,transport,payload.url,payload.options?.oauth===true)) {
+      return NextResponse.json({ok:false,error:'Use the registered hosted connector for this source. Local commands require a self-managed installation.'},{status:400});
+    }
     const config = await upsertConnectorConfig({
       workspaceId,
       slot,

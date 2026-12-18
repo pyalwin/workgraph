@@ -191,10 +191,17 @@ async function persistEntities(workspaceId: string, itemId: string, list: Enrich
   }
 }
 
-async function persistAnomalies(itemId: string, workspaceId: string, list: Enrichment['anomaly_signals']): Promise<void> {
+export async function persistItemSignals(itemId: string, workspaceId: string, source:string, list: Enrichment['anomaly_signals']): Promise<void> {
   const db = getLibsqlDb();
   const scope = `item:${itemId}`;
-  // Resolve any existing item-scoped anomalies for kinds we no longer flag.
+  // The Jira scanner owns churn and owner gaps. PR review owns delivery
+  // findings. Only replace the signals produced by this enrichment pass.
+  const managed = new Set(['stale','scope_creep','priority_inversion','deadline_risk']);
+  if (source !== 'jira') {
+    managed.add('churning');
+    managed.add('owner_gap');
+  }
+  list=list.filter(a=>managed.has(a.kind));
   const flagged = new Set(list.map((a) => a.kind));
   const existing = await db
     .prepare(
@@ -203,7 +210,7 @@ async function persistAnomalies(itemId: string, workspaceId: string, list: Enric
     .all<{ kind: string }>(workspaceId, scope);
   const resolveSql = `UPDATE anomalies SET resolved_at = datetime('now') WHERE workspace_id = ? AND scope = ? AND kind = ? AND resolved_at IS NULL`;
   for (const e of existing) {
-    if (!flagged.has(e.kind as Enrichment['anomaly_signals'][number]['kind'])) {
+    if (managed.has(e.kind) && !flagged.has(e.kind as Enrichment['anomaly_signals'][number]['kind'])) {
       await db.prepare(resolveSql).run(workspaceId, scope, e.kind);
     }
   }
@@ -214,7 +221,9 @@ async function persistAnomalies(itemId: string, workspaceId: string, list: Enric
       severity = excluded.severity,
       explanation = excluded.explanation,
       detected_at = excluded.detected_at,
-      resolved_at = NULL`;
+      resolved_at = NULL
+    WHERE anomalies.resolved_at IS NOT NULL OR anomalies.severity IS NOT excluded.severity
+      OR anomalies.explanation IS NOT excluded.explanation`;
   const evidence = JSON.stringify([itemId]);
   for (const a of list) {
     await db.prepare(upsertSql).run(uuid(), workspaceId, scope, a.kind, a.severity, evidence, a.evidence);
@@ -340,7 +349,9 @@ export async function enrichItemFully(
   let result: Enrichment;
   try {
     const { object } = await generateObject({
-      model: getModel('enrich'),
+      model: getModel('enrich',workspaceId),
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(45_000),
       maxOutputTokens: 2000,
       system: await buildSystemPrompt(workspaceId),
       schema: EnrichmentSchema,
@@ -369,7 +380,7 @@ export async function enrichItemFully(
   await storeTopicTags(workspaceId, itemId, result.topics);
   await storeGoalTags(workspaceId, itemId, result.goals);
   await persistEntities(workspaceId, itemId, result.entities);
-  await persistAnomalies(itemId, workspaceId, result.anomaly_signals);
+  await persistItemSignals(itemId, workspaceId, item.source, result.anomaly_signals);
 
   return { ok: true, enrichment: result };
 }

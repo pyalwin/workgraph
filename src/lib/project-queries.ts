@@ -213,7 +213,7 @@ function computeHealthStatus(signals: ProjectSignals): 'healthy' | 'needs_attent
 
 // --- Main Queries ---
 
-export async function getProjectDetail(workspaceId:string,projectKey: string, period: string): Promise<ProjectDetail> {
+export async function getProjectDetail(workspaceId:string,projectKey: string, period: string, filters?: Awaited<ReturnType<typeof projectItemFilters>>): Promise<ProjectDetail> {
   await ensureInit();
   const db = getLibsqlDb();
   const { start, end, priorStart } = await periodRange(workspaceId,period);
@@ -229,7 +229,7 @@ export async function getProjectDetail(workspaceId:string,projectKey: string, pe
   // Resolve the project's connector bindings into a SQL filter once. Used
   // for every "items in this project" query below — covers JIRA, GitHub,
   // and any future kinds via project_connectors.
-  const byAlias = await projectItemFilters(workspaceId, projectKey);
+  const byAlias = filters ?? await projectItemFilters(workspaceId, projectKey);
   const itemFilter = byAlias();
   const itemFilterW = byAlias('w');
 

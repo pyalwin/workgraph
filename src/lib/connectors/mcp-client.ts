@@ -1,3 +1,4 @@
+import { connectorTransportAllowed, localConnectorsAllowed } from './transport-policy';
 import type { MCPServerConfig, MCPClient } from './types';
 import { getConnectorConfigBySource, toServerConfig } from './config-store';
 import { ensureFreshAccessToken } from '../oauth/refresh';
@@ -20,6 +21,9 @@ async function loadSdk() {
 }
 
 export async function connectMCP(server: MCPServerConfig): Promise<MCPClient> {
+  if (server.transport.kind === 'stdio' && !localConnectorsAllowed()) {
+    throw new Error('Local commands are disabled. Use a hosted connector.');
+  }
   const sdk = await loadSdk();
   const client = new sdk.Client({ name: 'workgraph-connector', version: '0.1.0' }, { capabilities: {} });
 
@@ -33,33 +37,15 @@ export async function connectMCP(server: MCPServerConfig): Promise<MCPClient> {
     const looksSse = /\/sse\/?$/.test(url.pathname);
     const useSse = server.transport.preferSse || looksSse;
 
-    console.error(`[connectMCP] http transport: url=${url.toString()} useSse=${useSse} headers=${Object.keys(headers).join(',')}`);
-
-    // Wrapper fetch that logs every request the SDK makes so we can see
-    // exactly what's reaching the MCP server.
-    const debugFetch: typeof fetch = async (input, init) => {
-      const reqUrl = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
-      const method = init?.method || (input instanceof Request ? input.method : 'GET');
-      const reqHeaders: Record<string, string> = {};
-      if (init?.headers) {
-        if (init.headers instanceof Headers) init.headers.forEach((v, k) => { reqHeaders[k] = v; });
-        else if (Array.isArray(init.headers)) for (const [k, v] of init.headers) reqHeaders[k] = v;
-        else Object.assign(reqHeaders, init.headers);
-      }
-      const auth = reqHeaders.authorization || reqHeaders.Authorization;
-      const authPreview = auth ? `${auth.slice(0, 14)}…(${auth.length}chars)` : '(none)';
-      console.error(`[sdk-fetch] ${method} ${reqUrl} auth=${authPreview} ct=${reqHeaders['content-type']||'(none)'}`);
-      const r = await fetch(input, init);
-      console.error(`[sdk-fetch] → ${r.status} ${r.statusText} (content-type: ${r.headers.get('content-type')||'?'})`);
-      return r;
-    };
+    // Avoid logging authorization data or forwarding credentials on redirects.
+    const requestInit: RequestInit = localConnectorsAllowed() ? { headers } : { headers, redirect: 'error' };
 
     if (useSse && sdk.sse) {
-      transport = new sdk.sse.SSEClientTransport(url, { requestInit: { headers }, fetch: debugFetch });
+      transport = new sdk.sse.SSEClientTransport(url, { requestInit });
     } else if (sdk.http) {
-      transport = new sdk.http.StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: debugFetch });
+      transport = new sdk.http.StreamableHTTPClientTransport(url, { requestInit });
     } else if (sdk.sse) {
-      transport = new sdk.sse.SSEClientTransport(url, { requestInit: { headers }, fetch: debugFetch });
+      transport = new sdk.sse.SSEClientTransport(url, { requestInit });
     } else {
       throw new Error(`No HTTP transport available in @modelcontextprotocol/sdk for server ${server.id}`);
     }
@@ -68,7 +54,10 @@ export async function connectMCP(server: MCPServerConfig): Promise<MCPClient> {
     // presets can carry credentials as env without the saved config exposing
     // them to the command line.
     const rawArgs = server.transport.args ?? [];
-    const env: Record<string, string> = { ...(process.env as Record<string, string>), ...(server.transport.env ?? {}) };
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      ...(server.transport.env ?? {}),
+    };
     const cmdArgs: string[] = [];
     for (const a of rawArgs) {
       if (a.startsWith('--env=')) {
@@ -132,79 +121,43 @@ export async function resolveServerConfig(
   workspaceId: string | null,
   env: NodeJS.ProcessEnv,
 ): Promise<MCPServerConfig | null> {
-  if (workspaceId) {
-    let cfg: Awaited<ReturnType<typeof getConnectorConfigBySource>> | null = null;
-    try {
-      cfg = await getConnectorConfigBySource(workspaceId, source);
-    } catch (err: any) {
-      console.error(`[resolveServerConfig] DB lookup failed for ${workspaceId}/${source}: ${err.message}`);
-    }
-    if (cfg) {
-      const usesOAuth = (cfg.config.options as any)?.oauth === true;
-      console.log(`[resolveServerConfig] ${workspaceId}/${source} found: oauth=${usesOAuth} transport=${cfg.transport} url=${cfg.config.url || '(none)'}`);
-      if (usesOAuth) {
-        try {
-          const token = await ensureFreshAccessToken(workspaceId, source);
-          if (token) {
-            // Stdio OAuth: inject the access token as an env var on the
-            // spawned process. The provider declares which env var name
-            // (Slack → SLACK_BOT_TOKEN). Team-id and similar metadata from
-            // the token's record are also surfaced as env so the MCP
-            // server has everything it needs without manual entry.
-            if (cfg.transport === 'stdio') {
-              const { getProvider } = await import('../oauth/providers');
-              const provider = getProvider(source);
-              const envVar = provider?.stdioEnvVar;
-              if (!envVar) {
-                console.error(`[resolveServerConfig] ${workspaceId}/${source} OAuth+stdio but provider.stdioEnvVar is missing — falling back to saved config`);
-                return toServerConfig(cfg);
-              }
-              const tokenEnv: Record<string, string> = { [envVar]: token.accessToken };
-              // Slack: team_id captured during postExchange — Slack MCP
-              // server needs SLACK_TEAM_ID to scope channel listings.
-              const meta = token.metadata || {};
-              if (source === 'slack' && (meta as any).slack_team_id) {
-                tokenEnv['SLACK_TEAM_ID'] = String((meta as any).slack_team_id);
-              }
-              console.log(`[resolveServerConfig] ${workspaceId}/${source} stdio OAuth: injecting ${envVar} (len=${token.accessToken.length})${tokenEnv.SLACK_TEAM_ID ? ' + SLACK_TEAM_ID' : ''}`);
-              return {
-                id: cfg.serverId,
-                label: cfg.serverId,
-                transport: {
-                  kind: 'stdio',
-                  command: cfg.config.command ?? '',
-                  args: cfg.config.args ?? [],
-                  env: tokenEnv,
-                },
-              };
-            }
-            // HTTP OAuth: bearer token in Authorization header.
-            const url = cfg.config.url || '';
-            console.log(`[resolveServerConfig] ${workspaceId}/${source} attaching OAuth bearer (token len=${token.accessToken.length}) to ${url}`);
-            // Always normalize the scheme to canonical "Bearer" — RFC 6750
-            // technically allows case-insensitive schemes but real-world
-            // resource servers (Atlassian's MCP, others) reject the lowercase
-            // "bearer" that some token endpoints return in token_type.
-            return {
-              id: cfg.serverId,
-              label: cfg.serverId,
-              transport: {
-                kind: 'http',
-                url,
-                headers: { Authorization: `Bearer ${token.accessToken}` },
-              },
-            };
-          }
-          console.error(`[resolveServerConfig] ${workspaceId}/${source} OAuth declared but ensureFreshAccessToken returned null`);
-        } catch (err: any) {
-          console.error(`[resolveServerConfig] ${workspaceId}/${source} OAuth refresh threw: ${err.message}`);
-        }
-      }
-      return toServerConfig(cfg);
-    }
-    console.error(`[resolveServerConfig] no config row for ${workspaceId}/${source} — falling back to env`);
+  if (!workspaceId) return localConnectorsAllowed() ? buildServerFromEnv(serverId, env) : null;
+  const cfg = await getConnectorConfigBySource(workspaceId, source);
+  if (!cfg || cfg.status === 'skipped') return null;
+  const oauth = cfg.config.options?.oauth === true;
+  if (!connectorTransportAllowed(source, cfg.transport, cfg.config.url, oauth)) return null;
+  if (!oauth) return toServerConfig(cfg);
+
+  const token = await ensureFreshAccessToken(workspaceId, source);
+  if (!token) return null;
+  if (cfg.transport === 'http') {
+    return {
+      id: cfg.serverId,
+      label: cfg.serverId,
+      transport: {
+        kind: 'http',
+        url: cfg.config.url!,
+        headers: { Authorization: `Bearer ${token.accessToken}` },
+      },
+    };
   }
-  return buildServerFromEnv(serverId, env);
+
+  const { getProvider } = await import('../oauth/providers');
+  const envVar = getProvider(source)?.stdioEnvVar;
+  if (!envVar) return null;
+  const tokenEnv: Record<string, string> = { [envVar]: token.accessToken };
+  const teamId = token.metadata?.slack_team_id;
+  if (source === 'slack' && teamId) tokenEnv.SLACK_TEAM_ID = String(teamId);
+  return {
+    id: cfg.serverId,
+    label: cfg.serverId,
+    transport: {
+      kind: 'stdio',
+      command: cfg.config.command ?? '',
+      args: cfg.config.args ?? [],
+      env: tokenEnv,
+    },
+  };
 }
 
 export function buildServerFromEnv(serverId: string, env: NodeJS.ProcessEnv): MCPServerConfig | null {

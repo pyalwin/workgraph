@@ -1,3 +1,4 @@
+import { localConnectorsAllowed } from '@/lib/connectors/transport-policy';
 import { withAuth } from '@workos-inc/authkit-nextjs';
 import { ownedWorkspaceId } from '@/lib/active-workspace';
 import { briefingEnabled } from '@/lib/briefing/config';
@@ -52,6 +53,10 @@ export async function GET(req: Request) {
   const provider = getProvider(providerName);
   if (!provider) {
     return NextResponse.json({ ok: false, error: `No OAuth provider registered for "${providerName}"` }, { status: 400 });
+  }
+
+  if (provider.stdioEnvVar && !localConnectorsAllowed()) {
+    return NextResponse.json({ok:false,error:'This connector requires a self-managed installation.'},{status:400});
   }
 
   // Resolution order: env-provided creds → cached/registered DCR client → fail.

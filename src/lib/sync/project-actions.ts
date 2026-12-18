@@ -223,9 +223,10 @@ async function persist(workspaceId: string, projectKey: string, hubId: string, i
       `DELETE FROM action_items
        WHERE source_item_id = ?
          AND state = 'open'
+         AND id NOT IN (SELECT action_item_id FROM anomalies WHERE workspace_id=? AND action_item_id IS NOT NULL)
          AND user_priority IS NULL`,
     )
-    .run(hubId);
+    .run(hubId,workspaceId);
 
   // Also clean up the legacy per-ticket AI items for tickets in this project.
   // They were the noise the user was seeing — replaced by this project-level set.
@@ -233,6 +234,7 @@ async function persist(workspaceId: string, projectKey: string, hubId: string, i
     .prepare(
       `DELETE FROM action_items
        WHERE state = 'open'
+         AND id NOT IN (SELECT action_item_id FROM anomalies WHERE workspace_id=? AND action_item_id IS NOT NULL)
          AND user_priority IS NULL
          AND source_item_id IN (
            SELECT wi.id FROM work_items wi
@@ -240,7 +242,7 @@ async function persist(workspaceId: string, projectKey: string, hubId: string, i
              AND wi.id != ?
          )`,
     )
-    .run(...filterWi.params, hubId);
+    .run(workspaceId,...filterWi.params, hubId);
 
   // Sequential async — each insert is independent. Atomicity across the loop
   // isn't required (idempotent project-hub regeneration).

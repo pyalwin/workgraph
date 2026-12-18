@@ -7,19 +7,18 @@
  * Body: { handled_note?: string }
  */
 import { NextResponse } from 'next/server';
-import { ensureSchemaAsync } from '@/lib/db/init-schema-async';
-import { loadAnomaly, markAnomalyHandled } from '@/lib/anomaly-actions';
+import { getUserWorkspaceId } from '@/lib/active-workspace';
+import { anomalyStore } from '@/lib/db/stores';
+import { loadAnomaly } from '@/lib/anomaly-actions';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(
-  req: Request,
-  props: { params: Promise<{ id: string }> },
-) {
+export async function POST(req: Request, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
-  await ensureSchemaAsync();
+  const workspaceId = await getUserWorkspaceId();
+  if (!workspaceId) return NextResponse.json({ ok: false, error: 'Workspace required' }, { status: 403 });
 
-  const anomaly = await loadAnomaly(params.id);
+  const anomaly = await loadAnomaly(workspaceId, params.id);
   if (!anomaly) {
     return NextResponse.json({ ok: false, error: 'Anomaly not found' }, { status: 404 });
   }
@@ -34,9 +33,8 @@ export async function POST(
     // empty/invalid body is fine — dismiss has no required fields
   }
 
-  await markAnomalyHandled(anomaly.id, {
-    handled_note: handledNote,
-    dismiss: true,
-  });
+  if (!anomaly.dismissed_by_user && !(await anomalyStore.claim(workspaceId, anomaly.id, handledNote, true))) {
+    return NextResponse.json({ ok: false, error: 'This finding is no longer open.' }, { status: 409 });
+  }
   return NextResponse.json({ ok: true });
 }

@@ -97,6 +97,9 @@ export function AnomalyActionPanel({ anomaly, projectKey, issueTypes, onActioned
             ✓ {anomaly.jira_issue_key}
           </span>
         )}
+        {!dismissed && !anomaly.action_item_id && !anomaly.jira_issue_key && (
+          <span>Jira submission unconfirmed. Check Jira before taking further action.</span>
+        )}
         {dismissed && (
           <span style={{ background: 'var(--ink-5)', color: '#fff', padding: '2px 8px', borderRadius: 999, fontWeight: 600, fontSize: 10, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
             Dismissed
